@@ -91,22 +91,16 @@ static ScanResult Scan(FileInfo file, TimeSpan timeout)
             return result;
         }
 
-        byte[] bytes;
-        using (var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        {
-            bytes = new byte[fs.Length];
-            fs.ReadExactly(bytes);
-        }
-
         MatchRecord? match = null;
         Exception? failure = null;
         var worker = new Thread(() =>
         {
             try
             {
-                using var ms = new MemoryStream(bytes, writable: false);
+                using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, bufferSize: 64 * 1024, options: FileOptions.SequentialScan);
                 // A replay saved on a PC is its player's: the replay's owner is the one counted.
-                match = new ReplayAnalyzer().Analyze(ms, file.Name, "");
+                match = new ReplayAnalyzer().Analyze(stream, file.Name, "");
             }
             catch (Exception e)
             {
@@ -131,9 +125,15 @@ static ScanResult Scan(FileInfo file, TimeSpan timeout)
             result.Message = failure?.Message ?? "The replay couldn't be read.";
             return result;
         }
+        if (!match.IsReplayOwner)
+        {
+            result.Message = "The replay did not identify the recording player.";
+            return result;
+        }
 
         result.Status = "ok";
         result.StartUtc = match.MatchStartUtc?.ToString("o");
+        result.EndUtc = match.RecordingEndUtc?.ToString("o");
         result.DurationSeconds = match.DurationSeconds;
         result.Player = match.PlayerName;
         result.Playlist = match.Playlist;
@@ -181,6 +181,7 @@ internal sealed class ScanResult
     public string Status { get; set; } = "error";
     public string? Message { get; set; }
     public string? StartUtc { get; set; }
+    public string? EndUtc { get; set; }
     public int? DurationSeconds { get; set; }
     public string? Player { get; set; }
     public string? Playlist { get; set; }

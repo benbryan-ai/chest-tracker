@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from chest_tracker.data import importer
 from chest_tracker.data import notices
 from chest_tracker.counting import replays
 from chest_tracker.gui import ui
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 @pytest.fixture(scope="module")
@@ -705,6 +706,35 @@ def test_a_replay_count_corrects_the_match_total_and_posts_it(window):
     assert window.poster.queue == [{"chests": 5, "party": "SQD"}]
 
 
+def test_a_break_only_match_counts_without_a_recap_or_a_prompt(window, monkeypatch, tmp_path):
+    monkeypatch.setattr(replays, "find_scanner", lambda: tmp_path / "fake-scanner")
+    window.settings.set(replay_folder=str(tmp_path))
+    window._watched_replays = replays.ReplayFolder(tmp_path, datetime.now() - timedelta(seconds=5))
+    (tmp_path / "current.replay").touch()
+    ended = datetime.now()
+    replay = replays.ReplayCount("current.replay", 4, 0, 4, ended - timedelta(minutes=6), ended,
+                                 vehicle_loot_unexplained=3)
+    monkeypatch.setattr(replays, "replay_file_state", lambda _: "ready")
+    monkeypatch.setattr(replays, "run_scan", lambda _, files: [replay] if files == [tmp_path / "current.replay"] else [])
+    work = []
+    with monkeypatch.context() as queued:
+        queued.setattr(ui.threading, "Thread", lambda *, target, **_: SimpleNamespace(start=lambda: work.append(target)))
+        window._poll_replays()
+        window._poll_replays()
+        assert window.tracker.replay_status.accessibleName() == "Reading replay"
+        assert len(work) == 1
+        work[0]()
+        window._poll_replays()
+        assert len(work) == 1
+
+    assert window.stats.total == 4 and window.matches.current == 0
+    assert window.tracker.last_match.text() == window.tracker.last_broken.text() == "4"
+    assert window.tracker.last_opened.text() == "0"
+    assert window.tracker.replay_status.accessibleName() == "Replay may be incomplete"
+    window._on_replay_counted(None, replay)
+    assert window.stats.total == 4 and len(window.matches.history) == 1
+
+
 def test_a_missing_replay_keeps_the_screen_count_and_still_posts(window):
     record = finished_match(window)
     window.poster.queue.clear()
@@ -717,7 +747,6 @@ def test_with_a_scanner_the_post_waits_for_the_replay(window, monkeypatch, tmp_p
     exe = tmp_path / "scan"
     exe.write_bytes(b"x")
     monkeypatch.setattr(replays, "find_scanner", lambda: exe)
-    monkeypatch.setattr(replays, "count_match", lambda *a, **k: None)
     share_to_discord(window)
     share_matches(window, "SQD")
     window.record_chest(1, "detected")
@@ -810,7 +839,9 @@ def test_session_and_last_match_show_on_the_overlay_and_page(window):
     window.finish_match("key")
     assert window.matches.session_matches == 1
     assert window.overlay.last_match == 2 and window.overlay.session == 2 and window.overlay.session_matches == 1
-    assert "Last match: 2" in window.tracker.last_match.text()
+    assert window.tracker.last_match.text() == "2"
+    assert window.tracker.last_source.text() == "Screen estimate"
+    assert window.tracker.last_broken.text() == "—"
     assert "1 match finished" in window.tracker.session_matches.text()
 
 

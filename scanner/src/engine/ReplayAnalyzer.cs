@@ -36,7 +36,7 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
     }
 
     /// <summary>A closed chest destroyed with no instigator given by the server (its support was broken...).</summary>
-    private sealed record OrphanDestroy(float Time, string ActorKey, string Label, uint Actor);
+    private sealed record OrphanDestroy(int SearchIndex, uint Actor);
 
     private static readonly Regex VehicleClass = new(@"_Vehicle(_Static)?_C$|MeatballVehicle", RegexOptions.Compiled);
     private sealed record EquipEvent(float Time, string Item, uint Pawn);
@@ -116,6 +116,8 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
     private readonly Dictionary<uint, bool> _channelSearched = new();
     /// <summary>Who made the last recorded search of each container key.</summary>
     private readonly Dictionary<string, uint?> _lastOpener = new();
+    private readonly HashSet<string> _destroyed = new();
+    private readonly Dictionary<uint, int> _pendingBreaks = new();
 
     // Where everybody is: pawns on foot, vehicles, and who sits in which vehicle.
     private readonly Dictionary<uint, List<Pt>> _pawnTrack = new();
@@ -123,7 +125,6 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
     private readonly List<SeatSpan> _seatSpans = new();
     private readonly Dictionary<(uint Vehicle, int Seat), SeatSpan> _seated = new();
     private readonly List<OrphanDestroy> _orphans = new();
-    private readonly HashSet<uint> _orphanChannels = new();
     /// <summary>Containers the replay shows opened or destroyed (actor ids): the loot they dropped is explained.</summary>
     private readonly HashSet<uint> _openedContainers = new();
 
@@ -211,7 +212,7 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
     private readonly List<GrantEvent> _grants = new();
 
     /// <summary>Bump when the analysis changes so that existing replays are re-analyzed.</summary>
-    public const int CurrentVersion = 17; // 17 (1.5.1): closed chests broken without an instigator counted again
+    public const int CurrentVersion = 18;
 
     private static readonly bool ProbeDebug = Environment.GetEnvironmentVariable("CHESTCOUNTER_DEBUG") == "4";
 
@@ -469,11 +470,11 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
         {
             // Spawned during the match (buried chest, relic chest): a new GUID each time it becomes relevant again,
             // but always the same spawn location. The location is its identity for the whole match.
-            _channelKey[channelIndex] = $"{label}@{loc.X:F0},{loc.Y:F0}";
+            _channelKey[channelIndex] = $"{label}@{loc.X:F0},{loc.Y:F0},{loc.Z:F0}";
         }
         else
         {
-            _channelKey[channelIndex] = $"guid:{channel?.ActorId}";
+            _channelKey[channelIndex] = channel?.ActorId is uint id && id != 0 ? $"guid:{id}" : $"ch:{channelIndex}";
         }
         _channelLabel[channelIndex] = label;
         _channelOpenAt[channelIndex] = Now;
@@ -481,7 +482,7 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
         _lastSearcher.Remove(channelIndex);
         _equipChannelsSeen.Remove(channelIndex);
         _prizeChannelsSeen.Remove(channelIndex);
-        _orphanChannels.Remove(channelIndex);
+        _pendingBreaks.Remove(channelIndex);
     }
 
     /// <summary>Extracts "DelilahPrize:dpid_item4" from the raw property bits (FString inside a struct).</summary>
@@ -496,6 +497,86 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
         return match.Success ? match.Value : null;
     }
 
+    private void ReadContainer(uint channel, BaseContainer container)
+    {
+        var key = _channelKey.GetValueOrDefault(channel, $"ch:{channel}");
+        var label = _channelLabel.GetValueOrDefault(channel, "?");
+        var stale = Now - _channelOpenAt.GetValueOrDefault(channel, float.MinValue) < 0.5f;
+        var actor = Channels[channel]?.ActorId;
+        var pawn = container.SearchingPawn is > 0 ? container.SearchingPawn : null;
+        if ((container.bAlreadySearched == true || container.bDestroyed) && actor is uint shownOpen)
+        {
+            _openedContainers.Add(shownOpen);
+        }
+
+        if (_pendingBreaks.TryGetValue(channel, out var breakIndex))
+        {
+            var broken = _searches[breakIndex];
+            // The destroyer's pawn can arrive separately from the destruction flag.
+            if (broken.SearcherPawn is null && pawn is not null && Now - broken.Time <= 0.5f)
+            {
+                _searches[breakIndex] = broken with { SearcherPawn = pawn };
+                _pendingBreaks.Remove(channel);
+            }
+            return;
+        }
+        if (_destroyed.Contains(key))
+        {
+            return;
+        }
+
+        if (container.bDestroyed)
+        {
+            _destroyed.Add(key);
+            // Search and destruction fields can be sent together. Only a chest with loot left can count again.
+            var haveState = _channelSearched.TryGetValue(channel, out var alreadySearched);
+            if (alreadySearched || (!haveState && _searched.Contains(key)))
+            {
+                return;
+            }
+
+            var index = _searches.Count;
+            _searches.Add(new SearchEvent(Now, key, label, pawn, Destroyed: true,
+                Stale: stale && actor is null && !StableKey(key)));
+            _searched.Add(key);
+            if (pawn is null)
+            {
+                _pendingBreaks[channel] = index;
+                if (!stale && actor is uint orphanActor)
+                {
+                    _orphans.Add(new OrphanDestroy(index, orphanActor));
+                }
+            }
+            return;
+        }
+
+        if (container.bAlreadySearched == false)
+        {
+            _channelSearched[channel] = false;  // a refill starts a new loot cycle
+            _lastSearcher.Remove(channel);
+        }
+        if (pawn is uint searcher)
+        {
+            _lastSearcher[channel] = searcher;
+        }
+        if (container.bAlreadySearched != true || _channelSearched.GetValueOrDefault(channel))
+        {
+            return;
+        }
+
+        _channelSearched[channel] = true;
+        var openedBy = _lastSearcher.TryGetValue(channel, out var last) ? last : (uint?)null;
+        var seenAgain = stale && (StableKey(key)
+            ? _lastOpener.TryGetValue(key, out var previous) && previous == openedBy
+            : _searched.Contains(key));
+        if (!seenAgain)
+        {
+            _searched.Add(key);
+            _lastOpener[key] = openedBy;
+            _searches.Add(new SearchEvent(Now, key, label, openedBy, Stale: stale));
+        }
+    }
+
     protected override void OnExportRead(uint channelIndex, INetFieldExportGroup? exportGroup)
     {
         base.OnExportRead(channelIndex, exportGroup);
@@ -503,72 +584,7 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
         switch (exportGroup)
         {
             case BaseContainer container:
-                if (container.SearchingPawn is uint searcher && searcher != 0)
-                {
-                    _lastSearcher[channelIndex] = searcher;
-                }
-
-                var containerKey = _channelKey.GetValueOrDefault(channelIndex, $"ch:{channelIndex}");
-                var containerLabel = _channelLabel.GetValueOrDefault(channelIndex, "?");
-                // State received together with the channel: the container was searched before it became relevant
-                // (coming back near it), or it is a "dormant" box whose channel only opens when it is searched.
-                var stale = Now - _channelOpenAt.GetValueOrDefault(channelIndex, float.MinValue) < 0.5f;
-
-                if (container.bAlreadySearched == false)
-                {
-                    // Refilled during the match (waves every ~3 min): it can be searched, and counted, again.
-                    _channelSearched[channelIndex] = false;
-                    if (Debug == "1")
-                    {
-                        Console.Error.WriteLine($"DBG refill {Now,7:F1}s {containerLabel} {containerKey}");
-                    }
-                }
-                else if (container.bAlreadySearched == true && !_channelSearched.GetValueOrDefault(channelIndex))
-                {
-                    _channelSearched[channelIndex] = true;
-                    var openedBy = _lastSearcher.TryGetValue(channelIndex, out var s) ? s : (uint?)null;
-                    // Stale + same opener as the last recorded search of that container = that old search seen again,
-                    // not a new one. A container without a stable identity (new GUID each time) is recorded once.
-                    // Anything else is recorded, even a container already searched: it was refilled and opened again.
-                    var seenAgain = stale && (StableKey(containerKey)
-                        ? _lastOpener.TryGetValue(containerKey, out var previous) && previous == openedBy
-                        : _searched.Contains(containerKey));
-                    if (!seenAgain)
-                    {
-                        _searched.Add(containerKey);
-                        _lastOpener[containerKey] = openedBy;
-                        _searches.Add(new SearchEvent(Now, containerKey, containerLabel, openedBy, Stale: stale));
-                    }
-                    else if (Debug == "1")
-                    {
-                        Console.Error.WriteLine($"DBG seen-again {Now,7:F1}s {containerLabel} {containerKey}");
-                    }
-                }
-                else if (container.bDestroyed && container.SearchingPawn is uint destroyer && destroyer != 0
-                    && (_searched.Add(containerKey) || (_channelSearched.TryGetValue(channelIndex, out var wasSearched) && !wasSearched)))
-                {
-                    // Broken instead of opened (support destroyed, explosion...): the loot spills out and the
-                    // server sets SearchingPawn to whoever destroyed it. Counted like an opened chest: once, or once
-                    // more if it was refilled since its last opening.
-                    _channelSearched[channelIndex] = true;
-                    _lastOpener[containerKey] = destroyer;
-                    _searches.Add(new SearchEvent(Now, containerKey, containerLabel, destroyer, Destroyed: true, Stale: stale));
-                }
-                else if (container.bDestroyed && container.SearchingPawn is null or 0 && !stale && StableKey(containerKey)
-                    && (!_searched.Contains(containerKey) || (_channelSearched.TryGetValue(channelIndex, out var opened) && !opened))
-                    && Channels[channelIndex]?.ActorId is uint orphanActor && _orphanChannels.Add(channelIndex))
-                {
-                    // A closed chest destroyed without an instigator (its support was broken, it fell...). Who did it is
-                    // worked out at the end, from the loot that spilled and who stood right there (ResolveOrphans).
-                    _orphans.Add(new OrphanDestroy(Now, containerKey, containerLabel, orphanActor));
-                }
-
-                // Shown opened or broken (counted or not): the loot it dropped is explained (see VehicleRuns). Kept out
-                // of the chain above, which decides what is counted.
-                if ((container.bAlreadySearched == true || container.bDestroyed) && Channels[channelIndex]?.ActorId is uint shownOpen)
-                {
-                    _openedContainers.Add(shownOpen);
-                }
+                ReadContainer(channelIndex, container);
                 break;
 
             case GenericVehicle vehicle when vehicle.ReplicatedMovement is { } vehicleMove && Channels[channelIndex]?.ActorId is uint movingVehicle:
@@ -1043,6 +1059,8 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
             ReplayFile = Path.GetFileName(file),
             AnalyzedAtUtc = DateTime.UtcNow,
             MatchStartUtc = replay.GameData?.UtcTimeStartedMatch ?? info?.Timestamp,
+            RecordingEndUtc = info != null && info.Timestamp > DateTime.MinValue
+                ? info.Timestamp.AddMilliseconds(info.LengthInMs) : null,
             DurationSeconds = info != null ? (int)(info.LengthInMs / 1000) : null,
             Playlist = replay.GameData?.CurrentPlaylist,
             GameVersion = header?.Branch,
@@ -1074,17 +1092,20 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
     }
 
     /// <summary>
-    /// Gives each closed chest destroyed without an instigator to the player who stood right at it when its loot
-    /// spilled (within 4.5 m, nobody closer). The loot is the chest's own for sure: the server makes the container
-    /// the owner of the pickups it throws out, which also tells where a level placed chest stands. Measured on 99
-    /// replays: a player's own chests spill their loot at 1 to 4 m (2 m median); in every such case looked at, the
-    /// player had just broken a prop next to the chest.
+    /// Uses the chest's own loot spill to locate an unattributed break. Only infer credit when a single player
+    /// was within 4.5 m. Keep explicit attribution whenever the destroyer's pawn arrived in a later update.
     /// </summary>
     private void ResolveOrphans()
     {
         foreach (var orphan in _orphans)
         {
-            var loot = _tosses.Where(x => x.Loc != null && x.Owner == orphan.Actor && Math.Abs(x.Time - orphan.Time) <= 2f).Select(x => x.Loc!.Value).ToList();
+            var broken = _searches[orphan.SearchIndex];
+            if (broken.SearcherPawn is not null)
+            {
+                continue;
+            }
+            var loot = _tosses.Where(x => x.Loc != null && x.Owner == orphan.Actor && Math.Abs(x.Time - broken.Time) <= 2f)
+                .Select(x => x.Loc!.Value).ToList();
             if (loot.Count == 0)
             {
                 continue;
@@ -1092,13 +1113,24 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
 
             uint nearest = 0;
             var nearestDistance = 450f;
-            foreach (var pawn in _pawnToPlayerState.Keys)
+            uint? candidatePlayer = null;
+            foreach (var (pawn, playerState) in _pawnToPlayerState)
             {
-                if (PositionOf(pawn, orphan.Time) is not { } at)
+                if (PositionOf(pawn, broken.Time) is not { } at)
                 {
                     continue;
                 }
                 var d = loot.Min(l => Distance(at, l));
+                if (d >= 450f)
+                {
+                    continue;
+                }
+                if (candidatePlayer is not null && candidatePlayer != playerState)
+                {
+                    nearest = 0;
+                    break;
+                }
+                candidatePlayer = playerState;
                 if (d < nearestDistance)
                 {
                     nearestDistance = d;
@@ -1112,12 +1144,9 @@ public sealed class ReplayAnalyzer : FortniteReplayReader.ReplayReader
 
             if (Debug == "1")
             {
-                Console.Error.WriteLine($"DBG orphan {orphan.Time,7:F1}s {orphan.Label} nearest pawn {nearest} at {nearestDistance / 100:F1} m");
+                Console.Error.WriteLine($"DBG orphan {broken.Time,7:F1}s {broken.Label} pawn {nearest} at {nearestDistance / 100:F1} m");
             }
-            if (_searched.Add(orphan.ActorKey + "#orphan" + orphan.Time.ToString("F0")))
-            {
-                _searches.Add(new SearchEvent(orphan.Time, orphan.ActorKey, orphan.Label, nearest, Destroyed: true));
-            }
+            _searches[orphan.SearchIndex] = broken with { SearcherPawn = nearest };
         }
     }
 

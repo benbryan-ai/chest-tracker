@@ -22,10 +22,10 @@ Chest Tracker counts the Fortnite chests you open and can keep a shared leaderbo
 Chest Tracker began from [Xxoris190/chest-tracker](https://github.com/Xxoris190/chest-tracker) and has since grown a lot. The original author keeps their copyright and the MIT license notice is kept (see [License](#license)).
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="The app's chest lifting its lid during a search, slamming shut on a cancel, then bursting with coins when a chest counts" width="85%">
+  <img src="docs/images/tracker.png" alt="Tracker dashboard with live openings, daily and session counts, and the last match's opened and broken totals" width="100%">
 </p>
 
-<sub>Screenshots and this animation show sample data.</sub>
+<sub>Screenshots show sample data.</sub>
 
 ## What it does
 
@@ -38,7 +38,7 @@ Chest Tracker began from [Xxoris190/chest-tracker](https://github.com/Xxoris190/
 - **Works with your binds.** Use any key, a mouse button, the scroll wheel, or an Xbox-style controller button to interact.
 - **Finds your screen.** It follows Fortnite to whichever monitor it's on.
 - **Pause key.** Press **F9** in Fortnite to stop counting (say, in a party lobby or when you are messing about) and press it again to resume. The overlay shows PAUSED.
-- **Exact counts from Fortnite's replay.** When a match ends, the app reads the replay file and uses its exact count, including chests you broke rather than opened, with how many were opened and broken and the chest types. If the replay can't be read, the screen count is kept.
+- **Automatic break counting.** The Tracker shows live openings and the last replay's opened and broken totals. Breaks recorded in the replay count even in matches where you only broke chests. Searching a chest and then breaking it counts once.
 - **Match history and reports.** A **Report** tab shows days, weeks and months as charts and lists; click a match for its details. **Edit total...** lets you correct your total (and undo it), import from ChestCounter or the older Chest Tracker, and **Count my past replays** to fill in older matches from the replays Fortnite has kept.
 - **Treasure Hunters hunt.** The **Treasures** tab shows the week's golden-chest prizes, what you've found, your chances, Treasure Hours, and your finds. Finds are read from replays, and you can tick off any the replays missed. Past weeks stay available. The hunt data comes from [ChestCounter's](https://github.com/LED-N/Fortnite-ChestCounter) content file and updates without a new release.
 - **Share card.** On the Report tab, **Share card...** makes a picture of your week, last 7 days, month or season, with your totals, best match, opened and broken chests, treasures and a daily chart. Copy it, save it as a PNG, or post it straight to Discord.
@@ -49,10 +49,10 @@ Chest Tracker began from [Xxoris190/chest-tracker](https://github.com/Xxoris190/
 
 ## Get started
 
-1. Download [`Chest-Tracker.exe`](../../releases/latest/download/Chest-Tracker.exe) and double-click it. The app is Windows-only: Fortnite no longer runs natively on macOS, and the app relies on Windows screen and input features.
+1. Download [`Chest-Tracker.exe`](../../releases/latest/download/Chest-Tracker.exe) and open it on Windows.
 2. If Windows shows "Windows protected your PC", select **More info**, then **Run anyway**. It appears because the app isn't signed with a paid certificate.
-3. Open **Setup** and set the **Interact key** and **Chest prompt**. To calibrate the prompt, set Fortnite to **Windowed Fullscreen**, select **Set up prompt**, look at a chest, and press **F8**. Drag a box around the prompt to zoom in, then drag a tight box around only the word **SEARCH**.
-4. Play. The app starts watching whenever Fortnite is the active window, and saves counts on this PC.
+3. Turn on **Record Replays** in Fortnite. The Tracker shows the replay status and counts your opened and broken chests automatically when Fortnite saves the recording.
+4. For optional live openings, use **Set up live opens** on the Tracker. Set your **Interact key**, put Fortnite in **Windowed Fullscreen**, and select **Set up prompt**. Look at a chest and press **F8**. Drag a box around the prompt to zoom in, then drag a tight box around only **SEARCH**.
 
 To share counts with a group, add your player name and Discord webhook in **Setup**. In Discord, open the channel's **Edit Channel > Integrations > Webhooks**. The Discord bot and leaderboard are optional too.
 
@@ -63,7 +63,7 @@ To use the in-game overlay, open **Setup**, enable **Show the chest count over F
 Closing the window keeps it counting from the system tray. To exit, right-click the tray icon and select **Quit**.
 
 <p align="center">
-  <img src="docs/images/setup.png" alt="The Setup page with four completed steps and a live prompt match bar" width="49%">
+  <img src="docs/images/setup.png" alt="The Setup page with replay readiness, a saved SEARCH prompt, and the live prompt match bar" width="49%">
   <img src="docs/images/leaderboards.png" alt="The Leaderboards tab ranking four sample players, with their stats side by side" width="49%">
 </p>
 
@@ -90,13 +90,17 @@ To pause, press **F9** while Fortnite is focused or use **Pause tracking** in th
 
 The tracker counts chests per match as well as in total. **This match** appears on the Tracker page and, if you leave **Also show this match's chest count** on in Setup, on the in-game overlay. When a match ends, the app saves its count and starts the next one at zero. Your all-time, today and Discord totals are not affected.
 
-A match ends when the app sees Fortnite's end-of-match screen (the one with **Return to lobby** and **Play again**). That screen only appears once your whole team is out or you leave, so spectating doesn't end a match. If the app misses it, press **F8** in Fortnite or click **New match**. F8 can be changed in Setup, and it must differ from your other keys.
+A saved replay closes the live count for that match. The results screen can also close the live count before the replay finishes. If you use screen counting only and the tracker misses the results screen, press **F8** in Fortnite or select **Finish match**. F8 can be changed in Setup.
 
 The Tracker page shows the average, median and best chests per match. Matches with no chests are never saved, so they don't pull the average down. **Export history** saves the matches as a CSV file for a spreadsheet. A match still open when the app starts is carried on if it began within two hours, and closed otherwise.
 
 ### Replay counting
 
-The screen can't see chests that are broken rather than opened, but Fortnite's replay records every chest you searched. After each match the app waits for the replay (it can take a minute or two to finish writing), reads it with the bundled `chest-scan` program, and uses that count instead of the screen count. This needs **Record Replays** turned on in Fortnite's settings; if it's off, or the replay can't be read, the screen count stands. If that happens for 3 matches in a row, a banner says why. You can turn this off under **Replay counting** in **Setup**, and point the app at a different replay folder in **Settings**.
+The tracker reads the recording player's searched and broken chests with the bundled `chest-scan` reader. It uses the recorded chest and player data regardless of the weapon used. When a break has no recorded player, the reader can infer it from the chest's own loot and a single nearby player. Ambiguous breaks are left unassigned.
+
+Chest Tracker watches the replay folder in the background. It reads each new replay as soon as Fortnite finishes saving it, including matches with zero live openings and matches where you left the results screen. A late replay updates its own match and keeps live openings from the next match. The Tracker shows replay status and the latest match breakdown. If a replay is unavailable, any live openings still count. Setup shows the folder being watched.
+
+Fortnite occasionally omits events from a replay, especially during fast vehicle runs. The Tracker warns when loot along a drive suggests vehicle breaks are missing. It needs a recorded break to credit the chest automatically.
 
 **Count my past replays** (in **Edit total...**) reads the replays Fortnite still has and fills in your history from the start of the season (editable). Counts from before the replays are kept, and matches covered by a replay get the replay's count.
 
@@ -139,7 +143,7 @@ In **Setup**, under **Updates**, choose what the app does about new versions:
 - **Install new versions automatically**: installs when no match with chests is open and Fortnite isn't the active window, then restarts.
 - **Don't check for updates**: nothing is checked.
 
-**Check for updates** checks right away. The app asks GitHub for the latest release of this project (`benbryan-ai/chest-tracker`), so it only works while the releases are public. It can jump several versions at once. A download is only installed if it matches the checksum GitHub lists for it, and the old version is put back if the install fails. The exe isn't code-signed, so Windows may show its "protected your PC" screen. If you run the app from source, the update button opens the releases page instead.
+**Check for updates** checks the latest release of this project (`benbryan-ai/chest-tracker`). A download is installed after it matches GitHub's checksum, and the old version is put back if the install fails. For a newer manual build, use [Windows builds](../../actions/workflows/release.yml). If you run the app from source, the update button opens the releases page.
 
 ### Known limits
 
@@ -278,6 +282,8 @@ To test only the replay reader, tag `scanner-v0.0.1` (any `scanner-v*` tag) and 
 ## Credits and license
 
 [MIT](LICENSE). Chest Tracker began from [Xxoris190/chest-tracker](https://github.com/Xxoris190/chest-tracker), whose copyright notice is kept in the license.
+
+The background replay pickup, the opened and broken breakdown, the replay-first Tracker and Setup pages, and the release workflow improvements come from [masonoschomaeker-ops/chest-tracker](https://github.com/masonoschomaeker-ops/chest-tracker), a fork of this project (MIT, same license). Thank you.
 
 The replay reader (`scanner/`) is built on [LED-N's ChestCounter](https://github.com/LED-N/Fortnite-ChestCounter) and a patched FortniteReplayDecompressor, both MIT; see `scanner/THIRD_PARTY_NOTICES.md`. The treasure hunt data comes from ChestCounter's content file.
 

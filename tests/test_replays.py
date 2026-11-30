@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import struct
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from chest_tracker.counting import replays
-from chest_tracker.counting.replays import ReplayCount, parse_scan, pick_replay
+from chest_tracker.counting.replays import parse_scan
 
 T0 = datetime(2026, 11, 14, 21, 0, 0)
 
@@ -20,8 +21,11 @@ def entry(**changes):
     return base
 
 
-def count(start, minutes=15, chests=10):
-    return ReplayCount("r", chests, chests, 0, start, start + timedelta(minutes=minutes))
+def summary_header(*, live=False, key=b"\x01" * 16):
+    name = "Fortnite".encode("utf-16-le") + b"\x00\x00"
+    return (struct.pack("<IIi", 0x1CA2E27F, 7, 1) + bytes(20)  # custom version identifier and version
+            + struct.pack("<IIIi", 900_000, 0, 0, -len(name) // 2) + name
+            + struct.pack("<IqIIi", int(live), 0, 0, 1, len(key)) + key)
 
 
 def test_a_finished_replay_is_read():
@@ -41,42 +45,47 @@ def test_an_unusual_map_is_noted_but_still_counted():
     assert c.chests == 12 and "season map" in c.note
 
 
-def test_the_replay_holding_the_first_chest_is_chosen():
-    early, late = count(T0 - timedelta(hours=1)), count(T0 - timedelta(minutes=2))
-    assert pick_replay([early, late], T0) is late
-    assert pick_replay([early], T0) is None
-    assert pick_replay([], T0) is None
+def test_recording_end_is_used_instead_of_adding_the_lobby_time_twice():
+    count = parse_scan(entry(EndUtc="2026-11-14T21:14:40.125Z"))
+    assert count.end - count.start == timedelta(minutes=14, seconds=40, milliseconds=125)
 
 
-def test_a_first_chest_just_outside_the_replay_still_matches():
-    assert pick_replay([count(T0 + timedelta(seconds=30))], T0) is not None
+def test_the_folder_waits_for_the_key_then_scans_the_file_once(tmp_path):
+    watch = replays.ReplayFolder(tmp_path, datetime.now() - timedelta(seconds=5))
+    path = tmp_path / "live.replay"
+    path.write_bytes(summary_header(live=True, key=bytes(16)))
+    assert watch.next_file() is None and watch.recording
+    path.write_bytes(summary_header(key=bytes(16)))
+    assert watch.next_file() is None and watch.writing
+    path.write_bytes(summary_header())
+    finished = watch.next_file()
+    assert finished.path == path
+    watch.finish(finished, succeeded=True)
+    assert watch.next_file() is None
 
 
-def test_it_waits_for_the_replay_to_finish(tmp_path):
-    (tmp_path / "x.replay").write_bytes(b"1")
-    answers = [[], [], [count(T0)]]
-    sleeps = []
-    result = replays.count_match(T0, tmp_path, Path("scan"), sleep=sleeps.append, clock=lambda: 0.0,
-                                 scan=lambda exe, files: answers.pop(0))
-    assert result is not None and len(sleeps) == 2
+def test_existing_replays_wait_for_explicit_history_import(tmp_path):
+    path = tmp_path / "older.replay"
+    path.write_bytes(summary_header())
+    old = (T0 - timedelta(minutes=1)).timestamp()
+    os.utime(path, (old, old))
+    watch = replays.ReplayFolder(tmp_path, T0)
+    assert watch.next_file() is None and watch.has_files
 
 
-def test_it_gives_up_when_no_replay_appears(tmp_path):
-    (tmp_path / "x.replay").write_bytes(b"1")
-    ticks = iter(range(0, 10000, 100))
-    result = replays.count_match(T0, tmp_path, Path("scan"), sleep=lambda s: None,
-                                 clock=lambda: float(next(ticks)), scan=lambda exe, files: [])
-    assert result is None
-
-
-def test_no_replay_folder_means_no_count(tmp_path):
-    ticks = iter(range(0, 10000, 100))
-    assert replays.count_match(T0, tmp_path / "missing", Path("scan"), sleep=lambda s: None,
-                               clock=lambda: float(next(ticks))) is None
-
-
-def test_it_stops_when_asked(tmp_path):
-    assert replays.count_match(T0, tmp_path, Path("scan"), stop=lambda: True) is None
+def test_an_incomplete_write_retries_only_a_few_times(tmp_path):
+    path = tmp_path / "locked.replay"
+    path.write_bytes(summary_header())
+    watch = replays.ReplayFolder(tmp_path, datetime.now() - timedelta(seconds=5))
+    for attempt in range(replays.MAX_ATTEMPTS):
+        now = attempt * replays.RETRY_DELAY
+        candidate = watch.next_file(clock=now)
+        assert candidate.path == path
+        watch.finish(candidate, succeeded=False, clock=now)
+        assert watch.next_file(clock=now + 1) is None
+    assert watch.unreadable
+    path.write_bytes(summary_header() + b"more replay data")
+    assert watch.next_file(clock=now + 2).path == path
 
 
 def test_a_scanner_that_prints_json_is_read(tmp_path):
@@ -107,9 +116,7 @@ def test_the_scanner_is_found_by_override(tmp_path, monkeypatch):
     assert replays.find_scanner() is None or replays.find_scanner() != exe
 
 
-def test_a_missing_replay_is_explained(tmp_path):
-    assert replays.diagnose(T0, tmp_path / "gone").reason == "folder"
-    assert replays.diagnose(T0, tmp_path).reason == "none"
-    (tmp_path / "x.replay").write_bytes(b"1")
-    assert replays.diagnose(T0 - timedelta(days=1), tmp_path).reason == "unreadable"
-    assert set(replays.MISS_TEXT) == {"folder", "none", "unreadable"}
+def test_an_unrecognized_header_never_starts_a_full_scan(tmp_path):
+    (tmp_path / "broken.replay").write_bytes(b"not-replay-data")
+    watch = replays.ReplayFolder(tmp_path, datetime.now() - timedelta(seconds=5))
+    assert watch.next_file() is None and watch.unreadable

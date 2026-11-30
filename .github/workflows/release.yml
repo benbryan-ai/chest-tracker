@@ -2,6 +2,12 @@ name: Release
 
 # Push a tag like v1.0.0 and this builds Chest-Tracker.exe and publishes it as a GitHub release.
 on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the tested build to GitHub Releases
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -17,6 +23,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check the tag matches the version in the code
+        if: github.event_name == 'push'
         shell: bash
         run: |
           code_version=$(python -c "from chest_tracker.system.version import VERSION; print(VERSION)")
@@ -25,6 +32,7 @@ jobs:
             exit 1
           fi
       - name: Check the release notes were updated
+        if: github.event_name == 'push'
         shell: bash
         run: grep -q "^## ${{ github.ref_name }}\b" RELEASE_NOTES.md || { echo "RELEASE_NOTES.md has no '## ${{ github.ref_name }}' section."; exit 1; }
       - run: pip install -r requirements-dev.txt
@@ -37,11 +45,32 @@ jobs:
       - run: powershell -ExecutionPolicy Bypass -File build.ps1
         env:
           REQUIRE_SCANNER: "1"
+      - name: Upload Windows build
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish_release
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chest-Tracker-Windows
+          if-no-files-found: error
+          path: |
+            Chest-Tracker.exe
+            LICENSE
+            scanner/LICENSE-ChestCounter
+            scanner/lib/LICENSE-FortniteReplayDecompressor
+            scanner/THIRD_PARTY_NOTICES.md
       - name: Publish the release
+        if: github.event_name == 'push' || inputs.publish_release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The release text is this version's section of RELEASE_NOTES.md.
-          awk -v tag="## ${{ github.ref_name }}" '$0 ~ "^"tag"([ ]|$)" {on=1; next} /^## / {on=0} on' RELEASE_NOTES.md > notes.md
-          gh release create "${{ github.ref_name }}" Chest-Tracker.exe --notes-file notes.md --title "${{ github.ref_name }}"
+          version=$(python -c "from chest_tracker.system.version import VERSION; print(VERSION)")
+          tag="v$version"
+          awk -v heading="## $tag" '{sub(/\r$/, "")} $0 == heading {include=1; next} /^## / {include=0} include' \
+            RELEASE_NOTES.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "Add release notes for $tag before publishing."
+            exit 1
+          fi
+          cat LICENSE scanner/LICENSE-ChestCounter scanner/lib/LICENSE-FortniteReplayDecompressor > LICENSES.txt
+          gh release create "$tag" Chest-Tracker.exe LICENSES.txt --target "$GITHUB_SHA" \
+            --notes-file notes.md --title "Chest Tracker $tag"

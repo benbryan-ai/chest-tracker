@@ -11,8 +11,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from chest_tracker.data.matches import MatchLog
 from chest_tracker.counting.recap import RecapDetector
+from chest_tracker.counting.replays import ReplayCount
 
 NOW = datetime(2026, 11, 14, 15, 0, 0)
+
+
+def replay_count(total, opened, broken):
+    return ReplayCount("test.replay", total, opened, broken, NOW, NOW + timedelta(minutes=15))
 
 
 def test_a_match_counts_up_and_down_and_never_below_zero(tmp_path):
@@ -151,21 +156,51 @@ def test_a_replay_count_replaces_the_screen_count(tmp_path):
     for _ in range(3):
         log.add(1)
     record = log.finish()
-    assert log.apply_replay(record, 5, 3, 2) == 2
+    replay = replay_count(5, 3, 2)
+    updated, change = log.apply_replay(record, replay)
+    assert change == 2 and updated["start"] == record["start"]
     assert log.history[-1]["chests"] == 5
     assert (log.history[-1]["opened"], log.history[-1]["broken"], log.history[-1]["source"]) == (3, 2, "replay")
     again = MatchLog(tmp_path / "m.json")  # and it survives a restart
     assert again.history[-1]["broken"] == 2
+    assert again.apply_replay(None, replay) is None
 
 
 def test_a_replay_with_no_chests_removes_the_match(tmp_path):
     log = MatchLog(tmp_path / "m.json")
     log.add(1)
     record = log.finish()
-    assert log.apply_replay(record, 0, 0, 0) == -1
+    _, change = log.apply_replay(record, replay_count(0, 0, 0))
+    assert change == -1
     assert log.history == []
 
 
 def test_a_replay_count_for_an_unknown_match_changes_nothing(tmp_path):
     log = MatchLog(tmp_path / "m.json")
-    assert log.apply_replay({"start": "x", "end": "y", "chests": 2}, 9, 9, 0) == 0
+    assert log.apply_replay({"start": "x", "end": "y", "chests": 2}, replay_count(9, 9, 0)) is None
+
+
+def test_a_replay_only_result_reconciles_an_overlapping_live_match(tmp_path):
+    log = MatchLog(tmp_path / "m.json")
+    replay = replay_count(5, 3, 2)
+    log.add(3, replay.start + timedelta(minutes=2))
+    live_match = log.finish(replay.end)
+    updated, change = log.apply_replay(None, replay)
+    assert (updated["start"], change) == (live_match["start"], 2)
+    assert len(log.history) == 1
+    assert log.apply_replay(live_match, replay) is None
+
+
+def test_late_replay_preserves_live_openings_from_the_next_match(tmp_path):
+    replay = replay_count(5, 3, 2)
+    path = tmp_path / "matches.json"
+    log = MatchLog(path)
+    log.add(3, replay.start + timedelta(minutes=2))
+    next_open = replay.end + timedelta(seconds=20)
+    log.add(1, next_open)
+
+    reopened = MatchLog(path, next_open)
+    _, change = reopened.apply_replay(None, replay)
+    assert change == 2 and reopened.current == 1 and reopened.started == next_open
+    assert reopened.history[-1]["broken"] == 2
+    assert reopened.apply_replay(None, replay) is None

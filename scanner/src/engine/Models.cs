@@ -100,6 +100,7 @@ public sealed class MatchRecord
     public string ReplayFile { get; set; } = "";
     public DateTime AnalyzedAtUtc { get; set; }
     public DateTime? MatchStartUtc { get; set; }
+    public DateTime? RecordingEndUtc { get; set; }
     public int? DurationSeconds { get; set; }
     public string? Playlist { get; set; }
     public string? GameVersion { get; set; }

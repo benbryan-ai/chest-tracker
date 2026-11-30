@@ -12,18 +12,18 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-# Black, dark grey, gold and warm off-white. MINT and EMBER are only for "working" and "problem".
-NIGHT = "#0A0A0B"  # page background
-DUSK = "#161618"  # cards and panels
-RAISED = "#1F2023"  # hovered buttons and menu items
-LINE = "#2E2F33"  # borders
-GOLD = "#D4AF37"
-GOLD_LIGHT = "#F0D98A"  # highlights
-GOLD_DEEP = "#8A6D1B"  # pressed states and coin edges
-BONE = "#F5F1E6"  # main text
-ASH = "#A2A09A"  # secondary text
-MINT = "#6FCF97"
-EMBER = "#E5604A"
+# Deep blue surfaces, warm gold counts, and mint and coral status colors.
+NIGHT = "#0C131D"  # page background
+DUSK = "#141D29"  # cards and panels
+RAISED = "#192430"  # hovered buttons and menu items
+LINE = "#303E50"  # borders
+GOLD = "#F5BE61"
+GOLD_LIGHT = "#FFE0A1"  # highlights
+GOLD_DEEP = "#9D6C3C"  # pressed states and coin edges
+BONE = "#EDF4FB"  # main text
+ASH = "#A8B8CC"  # secondary text
+MINT = "#73DFC0"
+EMBER = "#F88D79"
 INK = "#050505"  # outlines and the chest's dark body
 
 
@@ -61,9 +61,9 @@ class ChestStage(QWidget):
     def __init__(self):
         super().__init__()
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(380, 400)
+        self.setMinimumSize(380, 300)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setAccessibleName("Chests opened: 0")
+        self.setAccessibleName("All-time chests: 0")
         self.count = 0
         self.lid = 0.0
         self.lid_speed = 0.0
@@ -85,7 +85,7 @@ class ChestStage(QWidget):
 
     def set_count(self, count: int) -> None:
         self.count = count
-        self.setAccessibleName(f"Chests opened: {count:,}")
+        self.setAccessibleName(f"All-time chests: {count:,}")
         self.update()
 
     def show_pending(self) -> None:
@@ -367,7 +367,7 @@ class ChestStage(QWidget):
         caption = QFont("Segoe UI")
         caption.setPixelSize(14)
         p.setFont(caption)
-        text = "Checking this chest..." if self.searching else ("chest opened" if self.count == 1 else "chests opened")
+        text = "Checking this chest..." if self.searching else "Opened and broken"
         p.drawText(
             QRectF(self.width() * 0.07, self.height() * 0.55, self.width() * 0.43, 30),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text,

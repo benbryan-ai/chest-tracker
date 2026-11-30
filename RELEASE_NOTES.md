@@ -3,6 +3,18 @@
 Each release's text on GitHub, and the "What's new" box in the app, is the section below with that version's heading.
 Add a new `## vX.Y.Z` section at the top before tagging a release.
 
+## v2.1.0
+
+Replays are now picked up in the background, and the Tracker shows opened and broken chests. Most of this comes from [masonoschomaeker-ops/chest-tracker](https://github.com/masonoschomaeker-ops/chest-tracker), a fork of this project. Thank you to its author. If you're updating from an older version, the notes for v2.0.3 and the ones before it (below) also apply.
+
+- **Replays are picked up in the background.** The tracker watches the replay folder and reads each new replay as soon as Fortnite finishes saving it, including matches with only broken chests, matches where you skip the results screen, and matches where you minimize Fortnite. It checks that the file is finished before scanning, and retries if the read fails.
+- **Late replays fit the right match.** A replay that finishes after the next match has started updates its own match and keeps the live openings already counted in the next one. A replay is never saved twice.
+- **Exact opened and broken counts.** A chest you search and then break counts once. The scanner refuses a replay that doesn't identify the player who recorded it, reads the replay straight from disk instead of loading it into memory, and uses the recording's real end time.
+- **A refilled chest doesn't count again.** A chest that respawns during a match is no longer counted a second time, so some replay counts can be one lower than before. Counting past replays picks this up for old matches.
+- **Vehicle warning.** When loot found along a drive suggests the replay left out vehicle breaks, the Tracker says the replay may be partial.
+- **New Tracker and Setup pages.** The Tracker shows the replay status at the top, a live count, today's total and the session total, and the last match's broken, opened and total chests. Setup puts replay counting first; live SEARCH calibration is optional and only needed for live openings.
+- **Builds.** The Release workflow can also be run by hand to build and test without publishing a release, the build fails clearly if the exe isn't produced, and each release includes the licenses of what it's built on.
+
 ## v2.0.3
 
 More on the chest map. If you're updating from an older version, the notes for v2.0.2 and the ones before it (below) also apply.

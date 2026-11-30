@@ -1,30 +1,27 @@
-"""Counts a finished match's chests from Fortnite's replay file, using the bundled chest-scan program.
-
-The screen count can't see chests that are broken rather than opened. The replay records every
-chest the player searched, so once the match is over the app asks chest-scan to read it and uses
-that number instead. If anything goes wrong, the screen count stands.
-"""
+"""Read the recorder's opened and broken chests from a finished Fortnite replay."""
 
 import json
 import logging
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
 from chest_tracker.system.paths import resource_folder
 
 log = logging.getLogger("chest-tracker")
 
 SCANNER_NAME = "chest-scan.exe" if os.name == "nt" else "chest-scan"
 SLACK = timedelta(seconds=90)  # clocks and the first-chest time are only roughly aligned
-POLL_SECONDS = 6.0
-GIVE_UP_AFTER = 240.0  # Fortnite can take a while to finish writing the replay
+POLL_INTERVAL_MS = 1500
+GIVE_UP_AFTER = timedelta(minutes=4)  # keep the live estimate if Fortnite never finishes the file
 SCAN_TIMEOUT = 120
+RETRY_DELAY = 4.0
+MAX_ATTEMPTS = 3
 
 
 @dataclass
@@ -40,6 +37,20 @@ class ReplayCount:
     treasures: list = field(default_factory=list)  # {"name", "kind", "golden", "at"}
     chest_times: list = field(default_factory=list)  # when each chest was searched, Unix seconds (UTC)
     chest_spots: list = field(default_factory=list)  # where you stood at each search, [x, y] in centimetres (or None)
+    vehicle_loot_unexplained: int = 0
+
+    @property
+    def start_key(self) -> str:
+        return self.start.isoformat(timespec="seconds")
+
+    def as_match(self) -> dict:
+        return {
+            "start": self.start_key, "end": self.end.isoformat(timespec="seconds"),
+            "chests": self.chests, "opened": self.opened, "broken": self.broken, "source": "replay",
+            "replay_start": self.start_key, "vehicle_loot_unexplained": self.vehicle_loot_unexplained,
+            "kinds": self.kinds, "treasures": self.treasures, "chest_times": self.chest_times,
+            **({"chest_spots": self.chest_spots} if self.chest_spots else {}),
+        }
 
 
 def default_replay_folder() -> Path:
@@ -136,17 +147,23 @@ def parse_scan(entry: dict) -> ReplayCount | None:
     try:
         start = _utc_to_local(str(entry["StartUtc"]))
         seconds = int(entry.get("DurationSeconds") or 0)
+        end = start + timedelta(seconds=seconds)
+        if isinstance(entry.get("EndUtc"), str):
+            recording_end = _utc_to_local(entry["EndUtc"])
+            if recording_end >= start:
+                end = recording_end
         chests = int(entry["Chests"])
-        opened = int(entry.get("Opened", chests))
         broken = int(entry.get("Broken", 0))
-    except (KeyError, TypeError, ValueError):
+        opened = int(entry.get("Opened", chests - broken))
+        unexplained = max(0, int(entry.get("VehicleLootUnexplained") or 0))
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    if chests < 0 or seconds <= 0:
+    if min(chests, opened, broken) < 0 or opened + broken != chests or seconds <= 0:
         return None
     note = str(entry.get("WhyNot") or "") if entry.get("CountsAsMatch") is False else ""
-    return ReplayCount(str(entry.get("File", "")), chests, opened, broken, start, start + timedelta(seconds=seconds), note,
+    return ReplayCount(str(entry.get("File", "")), chests, opened, broken, start, end, note,
                        clean_kinds(entry.get("Kinds")), clean_treasures(entry.get("Treasures")),
-                       clean_times(entry.get("ChestTimes")), clean_spots(entry.get("ChestSpots")))
+                       clean_times(entry.get("ChestTimes")), clean_spots(entry.get("ChestSpots")), unexplained)
 
 
 def run_scan(scanner: Path, files: list[Path], timeout: float = SCAN_TIMEOUT) -> list[ReplayCount]:
@@ -168,19 +185,94 @@ def run_scan(scanner: Path, files: list[Path], timeout: float = SCAN_TIMEOUT) ->
     return [r for r in (parse_scan(e) for e in entries) if r is not None]
 
 
-def recent_replays(folder: Path, since: datetime) -> list[Path]:
-    """Replay files written to since `since` (local time), newest last."""
+def replay_file_state(path: Path) -> str:
+    """Read only the replay summary, the same fields the scanner checks before decoding."""
     try:
-        found = [p for p in folder.glob("*.replay") if datetime.fromtimestamp(p.stat().st_mtime) >= since]
-    except OSError:
-        return []
-    return sorted(found, key=lambda p: p.stat().st_mtime)
+        with path.open("rb") as stream:
+            magic, version = struct.unpack("<II", stream.read(8))
+            if magic != 0x1CA2E27F:
+                return "unreadable"
+            if version >= 7:
+                version_count, = struct.unpack("<i", stream.read(4))
+                if not 0 <= version_count <= 64:
+                    return "unreadable"
+                stream.seek(version_count * 20, os.SEEK_CUR)
+            stream.seek(12, os.SEEK_CUR)  # length, net version, changelist
+            name_length, = struct.unpack("<i", stream.read(4))
+            stream.seek(-2 * name_length if name_length < 0 else name_length, os.SEEK_CUR)
+            live, = struct.unpack("<I", stream.read(4))
+            if live:
+                return "recording"
+            stream.seek(12, os.SEEK_CUR)  # timestamp and compression flag
+            encrypted, = struct.unpack("<I", stream.read(4))
+            if not encrypted:
+                return "ready"
+            key_length, = struct.unpack("<i", stream.read(4))
+            if 0 < key_length <= 256:
+                key = stream.read(key_length)
+                if len(key) == key_length and any(key):
+                    return "ready"
+    except (OSError, struct.error):
+        pass  # Fortnite may still be updating the header or rotating the file.
+    return "writing"
 
 
-def pick_replay(counts: list[ReplayCount], first_chest: datetime) -> ReplayCount | None:
-    """The replay that was recording when the match's first chest was searched."""
-    holding = [c for c in counts if c.start - SLACK <= first_chest <= c.end + SLACK]
-    return max(holding, key=lambda c: c.start) if holding else None
+@dataclass(frozen=True)
+class ReplayFile:
+    path: Path
+    identity: tuple[int, int, int]  # inode, modification time in nanoseconds, size
+
+
+class ReplayFolder:
+    """Find newly finished recordings and avoid starting the scanner twice for the same file."""
+
+    def __init__(self, path: Path, since: datetime):
+        self.path = path
+        self.since = since.timestamp()
+        self.has_files = False
+        self.recording = False
+        self.writing = False
+        self.unreadable = False
+        self._finished: set[tuple[int, int, int]] = set()
+        self._retries: dict[tuple[int, int, int], tuple[int, float]] = {}
+        self._last_success_ns = 0
+
+    def next_file(self, clock: float | None = None) -> ReplayFile | None:
+        now = time.monotonic() if clock is None else clock
+        self.has_files = self.recording = self.writing = self.unreadable = False
+        ready = []
+        for path in self.path.glob("*.replay"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            self.has_files = True
+            if stat.st_mtime < self.since:
+                continue
+            identity = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if identity in self._finished:
+                continue
+            retries, retry_at = self._retries.get(identity, (0, 0.0))
+            if retries >= MAX_ATTEMPTS:
+                self.unreadable |= stat.st_mtime_ns >= self._last_success_ns
+            elif retry_at <= now:
+                state = replay_file_state(path)
+                if state == "ready":
+                    ready.append(ReplayFile(path, identity))
+                self.recording |= state == "recording"
+                self.writing |= state == "writing"
+                self.unreadable |= state == "unreadable" and stat.st_mtime_ns >= self._last_success_ns
+        return min(ready, key=lambda file: file.identity[1], default=None)
+
+    def finish(self, file: ReplayFile, succeeded: bool, clock: float | None = None) -> None:
+        if succeeded:
+            self._finished.add(file.identity)
+            self._retries.pop(file.identity, None)
+            self._last_success_ns = max(self._last_success_ns, file.identity[1])
+            return
+        now = time.monotonic() if clock is None else clock
+        attempts, _ = self._retries.get(file.identity, (0, 0.0))
+        self._retries[file.identity] = (attempts + 1, now + RETRY_DELAY)
 
 
 @dataclass
@@ -195,32 +287,3 @@ MISS_TEXT = {
     "none": "No replay was saved for that match. Is Record Replays turned on in Fortnite's settings?",
     "unreadable": "A replay was found but couldn't be read. A Fortnite update may have changed the replay format.",
 }
-
-
-def diagnose(first_chest: datetime, folder: Path) -> Miss:
-    """After giving up: was the folder missing, was nothing saved, or was a saved replay unreadable?"""
-    if not folder.is_dir():
-        return Miss("folder")
-    return Miss("unreadable" if recent_replays(folder, first_chest - SLACK) else "none")
-
-
-def count_match(
-    first_chest: datetime,
-    folder: Path,
-    scanner: Path,
-    stop: Callable[[], bool] = lambda: False,
-    sleep: Callable[[float], None] = time.sleep,
-    clock: Callable[[], float] = time.monotonic,
-    scan: Callable[[Path, list[Path]], list[ReplayCount]] = run_scan,
-) -> ReplayCount | None:
-    """Wait for the replay of the match that began at `first_chest` and read it. None if it never shows up."""
-    deadline = clock() + GIVE_UP_AFTER
-    while not stop():
-        files = recent_replays(folder, first_chest - SLACK)
-        found = pick_replay(scan(scanner, files), first_chest) if files else None
-        if found is not None:
-            return found
-        if clock() >= deadline:
-            return None
-        sleep(POLL_SECONDS)
-    return None

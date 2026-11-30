@@ -12,7 +12,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction, QColor, QFont, QDesktopServices, QGuiApplication, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap, QRadialGradient,
     QWheelEvent,
@@ -61,7 +61,7 @@ from chest_tracker.counting.watcher import (
 )
 from chest_tracker.gui.widgets import (
     ASH, BONE, DUSK, EMBER, GOLD, GOLD_DEEP, GOLD_LIGHT, LINE, MINT, NIGHT, RAISED,
-    ChestStage, GoalBar, LeaderRow, MatchMeter, StepBadge, TallyMarks,
+    ChestStage, GoalBar, LeaderRow, MatchMeter, StepBadge,
 )
 
 log = logging.getLogger("chest-tracker")
@@ -74,7 +74,7 @@ QScrollArea {{ border: none; }}
 #updateBanner {{ background: {DUSK}; border-bottom: 1px solid {GOLD_DEEP}; }}
 #brand {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 23px; }}
 #tab {{ background: transparent; border: none; border-bottom: 3px solid transparent; border-radius: 0;
-        padding: 16px 12px 13px 12px; color: {ASH}; font-size: 15px; font-weight: 500; }}
+        padding: 16px 8px 13px 8px; color: {ASH}; font-size: 15px; font-weight: 500; }}
 #tab:hover {{ color: {BONE}; }}
 #tab:checked {{ color: {GOLD}; border-bottom-color: {GOLD}; }}
 #tab:focus {{ color: {BONE}; background: {DUSK}; }}
@@ -82,16 +82,21 @@ QScrollArea {{ border: none; }}
 #subheading {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 21px; color: {BONE}; }}
 #muted {{ color: {ASH}; }}
 #small {{ color: {ASH}; font-size: 12px; }}
-#rail {{ background: transparent; }}
 #statCard, #activityCard {{ background: {DUSK}; border: 1px solid {LINE}; border-radius: 12px; }}
+#liveCard {{ background: #19283A; border: 1px solid #36546B; border-radius: 12px; }}
+#replayPanel {{ background: #122D31; border: 1px solid #26494D; border-radius: 14px; }}
+#replayDetail {{ color: #B8D1D4; font-size: 13px; }}
+#replayTitle {{ font-size: 17px; font-weight: 700; }}
+#brokenTile {{ background: #33291D; border: 1px solid #665033; border-radius: 9px; }}
 #cardTitle {{ color: {ASH}; font-size: 12px; font-weight: 700; letter-spacing: 1px; }}
 #bigNumber {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 30px; color: {GOLD}; }}
 #sessionCount {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 34px; color: {BONE}; }}
+#liveCount {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 34px; color: #B7E1FA; }}
+#breakCount {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 31px; color: {GOLD_LIGHT}; }}
+#matchDetailCount {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 28px; color: {BONE}; }}
 #activityList {{ background: transparent; border: none; outline: none; }}
 #activityList::item {{ padding: 8px 0; border-bottom: 1px solid {LINE}; }}
 #activityList::item:selected {{ background: transparent; }}
-#todayCount {{ font-family: "Bahnschrift SemiBold Condensed"; font-size: 54px; color: {GOLD}; }}
-#notice {{ background: {DUSK}; border: 1px solid {LINE}; border-radius: 8px; }}
 #pill {{ border: 1px solid {LINE}; border-radius: 14px; min-height: 18px; padding: 4px 12px; font-size: 13px; }}
 QLineEdit {{ background: {NIGHT}; border: 1px solid {LINE}; border-radius: 5px; padding: 9px 11px;
              selection-background-color: {GOLD}; selection-color: {NIGHT}; }}
@@ -155,6 +160,7 @@ STATES = {
     "setup": (GOLD, "Setup isn't finished"),
     "waiting": (ASH, "Waiting for Fortnite"),
     "watching": (MINT, "Watching for chests"),
+    "replay": (MINT, "Replay tracking"),
     "black": (EMBER, "Can't see the game"),
 }
 
@@ -709,116 +715,122 @@ class TrackerPage(QWidget):
         super().__init__()
         self.setObjectName("page")
         self.clock_format = window.settings["clock_format"]
-        columns = QHBoxLayout(self)
-        columns.setContentsMargins(24, 16, 24, 20)
-        columns.setSpacing(16)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll, dashboard = scroll_page((24, 16, 24, 20))
+        outer.addWidget(scroll)
+        dashboard.setSpacing(12)
 
-        left = QVBoxLayout()
-        left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(12)
-        self.notice_frame = QFrame()
-        self.notice_frame.setObjectName("notice")
-        notice_row = QHBoxLayout(self.notice_frame)
-        notice_row.setContentsMargins(16, 10, 12, 10)
-        self.notice = label("", wrap=True)
-        notice_row.addWidget(self.notice, 1)
-        finish = QPushButton("Finish setup")
-        finish.setObjectName("primary")
-        finish.clicked.connect(lambda: window.go_to(1))
-        notice_row.addWidget(finish)
-        left.addWidget(self.notice_frame)
-
-        left.addWidget(label("Your hunt at a glance", "heading"))
-        subtitle_row = QHBoxLayout()
-        subtitle_row.addWidget(label("Your totals and recent activity, in one place.", "muted"), 1)
+        heading = QHBoxLayout()
+        heading.addWidget(label("Tracker", "heading"), 1)
+        self.remove = QPushButton("Undo last chest")
+        self.remove.setToolTip("Use your undo key while Fortnite is focused.")
+        self.remove.clicked.connect(lambda: window.record_chest(-1, "manual"))
+        heading.addWidget(self.remove)
         self.edit_total = QPushButton("Edit total...")
-        self.edit_total.setToolTip("Change your total, undo a change, or import from ChestCounter or chest-tracker.")
+        self.edit_total.setToolTip("Change your total, import counts, or count past replays.")
         self.edit_total.clicked.connect(window.open_total_dialog)
-        subtitle_row.addWidget(self.edit_total)
-        left.addLayout(subtitle_row)
-        self.stage = ChestStage()
-        left.addWidget(self.stage, 1)
-        columns.addLayout(left, 1)
+        heading.addWidget(self.edit_total)
+        self.pause = QPushButton("Pause tracking")
+        self.pause.setObjectName("primary")
+        self.pause.clicked.connect(window.toggle_pause)
+        heading.addWidget(self.pause)
+        dashboard.addLayout(heading)
 
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(360)
-        side = QVBoxLayout(rail)
-        side.setContentsMargins(0, 0, 0, 0)
-        side.setSpacing(10)
+        replay_panel = QFrame()
+        replay_panel.setObjectName("replayPanel")
+        replay_row = QHBoxLayout(replay_panel)
+        replay_row.setContentsMargins(16, 10, 14, 10)
+        replay_row.setSpacing(12)
+        replay_copy = QVBoxLayout()
+        replay_copy.setSpacing(4)
+        self.replay_status = label("", "replayTitle")
+        self.replay_detail = label("", "replayDetail", wrap=True)
+        replay_copy.addWidget(self.replay_status)
+        replay_copy.addWidget(self.replay_detail)
+        replay_row.addLayout(replay_copy, 1)
+        self.replay_action = QPushButton("Replay setup")
+        self.replay_action.clicked.connect(window.open_replay_setup)
+        replay_row.addWidget(self.replay_action)
+        dashboard.addWidget(replay_panel)
 
-        today_card = QFrame()
-        today_card.setObjectName("statCard")
-        today_layout = QVBoxLayout(today_card)
-        today_layout.setContentsMargins(18, 15, 18, 14)
-        today_layout.setSpacing(5)
-        today_layout.addWidget(label("TODAY", "cardTitle"))
-        today_row = QHBoxLayout()
-        today_row.setSpacing(8)
-        self.today = label("0", "todayCount")
-        today_row.addWidget(self.today)
-        today_row.addStretch(1)
-        self.tally = TallyMarks()
-        self.tally.setFixedWidth(142)
-        today_row.addWidget(self.tally, 0, Qt.AlignmentFlag.AlignVCenter)
-        today_layout.addLayout(today_row)
-        today_layout.addWidget(label("chests opened today", "muted"))
-        self.day_goal = label("", "small")
-        self.day_bar = GoalBar()
-        today_layout.addWidget(self.day_goal)
-        today_layout.addWidget(self.day_bar)
-        self.day_goal.hide()
-        self.day_bar.hide()
-        side.addWidget(today_card)
-
-        session_card = QFrame()
-        session_card.setObjectName("statCard")
-        session_layout = QVBoxLayout(session_card)
-        session_layout.setContentsMargins(18, 14, 18, 13)
-        session_layout.setSpacing(3)
-        session_layout.addWidget(label("THIS SESSION", "cardTitle"))
-        session_row = QHBoxLayout()
-        self.session = label("0", "sessionCount")
-        session_row.addWidget(self.session)
-        session_row.addWidget(label("chests since launch", "muted"), 0, Qt.AlignmentFlag.AlignBottom)
-        session_row.addStretch(1)
-        session_layout.addLayout(session_row)
-        self.session_matches = label("No matches finished yet this session", "small", wrap=True)
-        session_layout.addWidget(self.session_matches)
-        side.addWidget(session_card)
-
-        match_card = QFrame()
-        match_card.setObjectName("statCard")
-        match_layout = QVBoxLayout(match_card)
-        match_layout.setContentsMargins(18, 14, 18, 13)
-        match_layout.setSpacing(3)
-        match_layout.addWidget(label("THIS MATCH", "cardTitle"))
-        match_row = QHBoxLayout()
-        self.match_count = label("0", "sessionCount")
-        match_row.addWidget(self.match_count)
-        match_row.addWidget(label("chests this match", "muted"), 0, Qt.AlignmentFlag.AlignBottom)
-        match_row.addStretch(1)
-        match_layout.addLayout(match_row)
+        metrics = QHBoxLayout()
+        metrics.setSpacing(12)
+        match_layout, self.match_count = self._metric(metrics, "THIS MATCH", live=True)
+        self.live_detail = label("Live openings", "small")
+        match_layout.addWidget(self.live_detail)
+        self.live_setup = QPushButton("Set up live opens")
+        self.live_setup.clicked.connect(window.open_live_setup)
+        match_layout.addWidget(self.live_setup, 0, Qt.AlignmentFlag.AlignLeft)
         self.match_goal = label("", "small")
         self.match_bar = GoalBar()
         match_layout.addWidget(self.match_goal)
         match_layout.addWidget(self.match_bar)
         self.match_goal.hide()
         self.match_bar.hide()
-        self.last_match = label("", "small", wrap=True)
-        match_layout.addWidget(self.last_match)
+        match_layout.addStretch(1)
+
+        today_layout, self.today = self._metric(metrics, "TODAY")
+        today_layout.addWidget(label("Chests counted today", "small"))
+        self.day_goal = label("", "small")
+        self.day_bar = GoalBar()
+        today_layout.addWidget(self.day_goal)
+        today_layout.addWidget(self.day_bar)
+        self.day_goal.hide()
+        self.day_bar.hide()
+        today_layout.addStretch(1)
+
+        session_layout, self.session = self._metric(metrics, "SESSION CHESTS")
+        self.session_matches = label("No matches finished yet this session", "small", wrap=True)
+        session_layout.addWidget(self.session_matches)
+        session_layout.addStretch(1)
+        dashboard.addLayout(metrics)
+
+        columns = QHBoxLayout()
+        columns.setSpacing(12)
+        self.stage = ChestStage()
+        columns.addWidget(self.stage, 1)
+
+        side = QVBoxLayout()
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(12)
+        last_card = QFrame()
+        last_card.setObjectName("statCard")
+        last_layout = QVBoxLayout(last_card)
+        last_layout.setContentsMargins(16, 12, 16, 13)
+        last_layout.setSpacing(8)
+        last_header = QHBoxLayout()
+        last_header.addWidget(label("Last match", "subheading"), 1)
+        self.last_source = label("", "small")
+        last_header.addWidget(self.last_source)
+        last_layout.addLayout(last_header)
+        breakdown = QHBoxLayout()
+        self.last_match = label("—", "matchDetailCount")
+        self.last_opened = label("—", "matchDetailCount")
+        self.last_broken = label("—", "breakCount")
+        for title, value in (("Broken", self.last_broken), ("Opened", self.last_opened), ("Total", self.last_match)):
+            tile = QFrame()
+            if title == "Broken":
+                tile.setObjectName("brokenTile")
+            column = QVBoxLayout(tile)
+            column.setContentsMargins(10, 6, 8, 6)
+            column.setSpacing(2)
+            column.addWidget(label(title, "small"))
+            column.addWidget(value)
+            breakdown.addWidget(tile, 1)
+        last_layout.addLayout(breakdown)
         self.match_summary = label("No finished matches yet", "small", wrap=True)
-        match_layout.addWidget(self.match_summary)
+        last_layout.addWidget(self.match_summary)
         match_buttons = QHBoxLayout()
-        self.new_match = QPushButton("New match")
-        self.new_match.setToolTip("Closes this match and starts the next. The new-match key does the same.")
+        self.new_match = QPushButton("Finish match")
+        self.new_match.setToolTip("Close the live count for this match. Saved replays are picked up automatically.")
         self.new_match.clicked.connect(lambda: window.finish_match("button"))
         match_buttons.addWidget(self.new_match)
         self.export_matches = QPushButton("Export history")
         self.export_matches.clicked.connect(window.export_match_history)
         match_buttons.addWidget(self.export_matches)
-        match_layout.addLayout(match_buttons)
-        side.addWidget(match_card)
+        last_layout.addLayout(match_buttons)
+        side.addWidget(last_card)
 
         activity_card = QFrame()
         activity_card.setObjectName("activityCard")
@@ -826,33 +838,38 @@ class TrackerPage(QWidget):
         activity_layout.setContentsMargins(18, 14, 18, 10)
         activity_layout.setSpacing(4)
         activity_layout.addWidget(label("Recent activity", "subheading"))
-        activity_layout.addWidget(label("Latest tracker events", "small"))
         self.activity = QListWidget()
         self.activity.setObjectName("activityList")
         self.activity.setSelectionMode(QListWidget.SelectionMode.NoSelection)
         self.activity.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.activity.setWordWrap(True)
+        self.activity.setMinimumHeight(58)
         activity_layout.addWidget(self.activity, 1)
-        self.empty = QListWidgetItem("Open a chest in Fortnite and it appears here.")
+        self.empty = QListWidgetItem("No chest activity yet")
         self.empty.setForeground(QColor(ASH))
         self.activity.addItem(self.empty)
         side.addWidget(activity_card, 1)
-
-        actions = QHBoxLayout()
-        self.remove = QPushButton("Remove last chest")
-        self.remove.setToolTip("Counted one by mistake? Press your undo key while Fortnite is focused.")
-        self.remove.clicked.connect(lambda: window.record_chest(-1, "manual"))
-        actions.addWidget(self.remove, 1)
-        self.pause = QPushButton("Pause tracking")
-        self.pause.setObjectName("primary")
-        self.pause.clicked.connect(window.toggle_pause)
-        actions.addWidget(self.pause)
-        side.addLayout(actions)
+        rail = QWidget()
+        rail.setLayout(side)
+        rail.setFixedWidth(354)
         columns.addWidget(rail)
+        dashboard.addLayout(columns, 1)
+
+    @staticmethod
+    def _metric(row: QHBoxLayout, title: str, live: bool = False) -> tuple[QVBoxLayout, QLabel]:
+        card = QFrame()
+        card.setObjectName("liveCard" if live else "statCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 11, 16, 12)
+        layout.setSpacing(3)
+        layout.addWidget(label(title, "cardTitle"))
+        count = label("0", "liveCount" if live else "sessionCount")
+        layout.addWidget(count)
+        row.addWidget(card, 1)
+        return layout, count
 
     def show_stats(self, stats: Stats) -> None:
         self.today.setText(f"{stats.today:,}")
-        self.tally.set_count(stats.today)
         self.session.setText(f"{stats.session:,}")
         self.remove.setEnabled(stats.total > 0)
 
@@ -871,12 +888,25 @@ class TrackerPage(QWidget):
         self.day_goal.setText(shown)
         self.match_goal.setText(goals.progress_text(match, match_goal, "chests"))
 
-    def show_matches(self, matches: MatchLog) -> None:
+    def show_matches(self, matches: MatchLog, latest_replay: replays.ReplayCount | None = None) -> None:
         self.match_count.setText(f"{matches.current:,}")
-        self.new_match.setEnabled(matches.current > 0)
         self.export_matches.setEnabled(bool(matches.history))
-        last = matches.last_chests()
-        self.last_match.setText("" if last is None else f"Last match: {last:,} {'chest' if last == 1 else 'chests'}")
+        last = matches.history[-1] if matches.history else {}
+        if latest_replay is not None:
+            latest = latest_replay.as_match()
+            if not last or latest["end"] >= last["end"]:
+                last = latest
+        source = last.get("source")
+        for value, number in ((self.last_match, last.get("chests")),
+                              (self.last_opened, last.get("opened", last.get("chests"))),
+                              (self.last_broken, last.get("broken"))):
+            value.setText("—" if number is None else f"{number:,}")
+        if source == "replay":
+            self.last_source.setText("Partial replay" if last.get("vehicle_loot_unexplained", 0) >= 3 else "Replay count")
+        elif source == "import":
+            self.last_source.setText("Imported")
+        else:
+            self.last_source.setText("Screen estimate" if last else "")
         done = matches.session_matches
         self.session_matches.setText(
             "No matches finished yet this session" if not done
@@ -981,10 +1011,40 @@ class SetupPage(QWidget):
         outer.addWidget(scroll)
         layout.setSpacing(4)
         layout.addWidget(label("Setup", "heading"))
-        layout.addWidget(label("Save a chest prompt to start. Name and Discord sharing are optional.", "muted"))
         layout.addSpacing(14)
 
-        self.name_step = Step(1, "Your name")
+        replay_card = QFrame()
+        replay_card.setObjectName("liveCard")
+        replay_layout = QVBoxLayout(replay_card)
+        replay_layout.setContentsMargins(16, 12, 16, 14)
+        replay_layout.setSpacing(8)
+        replay_layout.addWidget(label("Replay counting", "subheading"))
+        replay_layout.addWidget(label(
+            'Turn on “Record Replays” in Fortnite and finish a match. Chest Tracker picks up the saved replay '
+            'automatically, even when Fortnite is minimized.', "muted", wrap=True,
+        ))
+        replay_controls = QHBoxLayout()
+        self.replay_count = QCheckBox("Read completed match replays")
+        self.replay_count.setChecked(bool(settings["replay_count"]))
+        self.replay_count.toggled.connect(window.set_replay_counting)
+        replay_controls.addWidget(self.replay_count, 1)
+        choose_folder = QPushButton("Choose replay folder...")
+        choose_folder.clicked.connect(lambda: window.settings_page.browse())
+        replay_controls.addWidget(choose_folder)
+        replay_layout.addLayout(replay_controls)
+        self.replay_feedback = label("", "small", wrap=True)
+        replay_layout.addWidget(self.replay_feedback)
+        self.replay_path = label("", "small", wrap=True)
+        self.replay_path.setTextFormat(Qt.TextFormat.PlainText)
+        self.replay_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        replay_layout.addWidget(self.replay_path)
+        layout.addWidget(replay_card)
+        layout.addSpacing(18)
+        layout.addWidget(label("Live openings (optional)", "subheading"))
+        layout.addWidget(label("Set your interact key and save the SEARCH prompt to see opens during play.", "muted", wrap=True))
+        layout.addSpacing(6)
+
+        self.name_step = Step(3, "Your name")
         self.name_step.content.addWidget(label(
             "Optional. This is how you appear on your group's leaderboard if you connect Discord.",
             "muted", wrap=True,
@@ -998,7 +1058,7 @@ class SetupPage(QWidget):
         self.name_status.hide()
         self.name_step.content.addWidget(self.name_status)
 
-        self.webhook_step = Step(2, "Discord channel link")
+        self.webhook_step = Step(4, "Discord channel link", last=True)
         self.webhook_step.content.addWidget(label(
             "Optional. Without a webhook, counts stay on this PC. To share counts, paste the webhook "
             "URL your group shares. In Discord, open the channel's Edit Channel, "
@@ -1056,7 +1116,7 @@ class SetupPage(QWidget):
         self.match_status.hide()
         self.webhook_step.content.addWidget(self.match_status)
 
-        self.key_step = Step(3, "Interact key")
+        self.key_step = Step(1, "Interact key")
         self.key_step.content.addWidget(label(
             "Click the button, then press the key or scroll the wheel the way you open chests in Fortnite.",
             "muted", wrap=True,
@@ -1092,7 +1152,7 @@ class SetupPage(QWidget):
         self.match_capture.captured.connect(self._save_match_key)
         self.key_step.content.addWidget(self.match_capture)
 
-        self.prompt_step = Step(4, "Chest prompt", last=True)
+        self.prompt_step = Step(2, "Chest prompt", last=True)
         self.prompt_step.content.addWidget(label(
             "A small picture of the word SEARCH, so the app recognizes the prompt. Set it up again if "
             "you change your resolution or HUD scale.",
@@ -1121,8 +1181,10 @@ class SetupPage(QWidget):
         self.score_text = label("Not in game", "small")
         self.prompt_step.content.addWidget(self.score_text)
 
-        self.steps = [self.name_step, self.webhook_step, self.key_step, self.prompt_step]
+        self.steps = [self.key_step, self.prompt_step, self.name_step, self.webhook_step]
         for step in self.steps:
+            if step is self.name_step:
+                layout.addWidget(label("Discord sharing (optional)", "subheading"))
             step.opened.connect(self._open_step)
             layout.addWidget(step)
 
@@ -1186,18 +1248,6 @@ class SetupPage(QWidget):
             100 * clamp_volume(settings["chime_volume"]), "{}%", self._save_chime_volume,
         )
         layout.addSpacing(12)
-        layout.addWidget(label("Replay counting", "subheading"))
-        layout.addWidget(label(
-            "After each match the app reads Fortnite's replay file to get the exact chest count, "
-            "including chests you broke instead of opening. If the replay can't be read, the count "
-            "from the screen is kept. Needs Fortnite's \"Record Replays\" setting turned on.",
-            "muted", wrap=True,
-        ))
-        self.replay_count = QCheckBox("Use the replay to count chests after each match")
-        self.replay_count.setChecked(bool(settings["replay_count"]))
-        self.replay_count.toggled.connect(lambda on: self.window_.settings.set(replay_count=on))
-        layout.addWidget(self.replay_count)
-        layout.addSpacing(10)
         layout.addWidget(label("Updates", "small"))
         self.version_label = label(f"You have version {VERSION}.", "muted")
         layout.addWidget(self.version_label)
@@ -1218,7 +1268,8 @@ class SetupPage(QWidget):
         self.refresh_gallery()
         self.refresh_steps()
         self._show_name_problem(name_problem(settings["player_name"]))
-        self._open_step(next((s for s in self.steps if not s.done), self.prompt_step))
+        if self.prompt_step.done or not settings["replay_count"]:
+            self._open_step(self.prompt_step)
 
     def _open_step(self, chosen: Step) -> None:
         for step in self.steps:
@@ -2297,6 +2348,8 @@ class SettingsPage(QWidget):
 
     def save_folder(self) -> None:
         self.window_.settings.set(replay_folder=self.replay_folder.text().strip())
+        self.window_._poll_replays()
+        self.window_._show_replay_status()
 
     def browse(self) -> None:
         start = self.replay_folder.text().strip() or str(replays.default_replay_folder())
@@ -2824,7 +2877,7 @@ class MainWindow(QMainWindow):
     update_failed = Signal(str)
     content_refreshed = Signal()
     notices_changed = Signal()
-    replay_counted = Signal(object, object)  # the saved match, and its ReplayCount (None: not found)
+    replay_read = Signal(object, object)  # the folder/file being read and its result
 
     def __init__(self, folder: Path, icon: QIcon):
         super().__init__()
@@ -2878,8 +2931,9 @@ class MainWindow(QMainWindow):
         logo.setPixmap(icon.pixmap(28, 28))
         top.addWidget(logo)
         top.addSpacing(6)
-        top.addWidget(label("Chest Tracker", "brand"))
-        top.addSpacing(26)
+        self.brand = label("Chest Tracker", "brand")
+        top.addWidget(self.brand)
+        top.addSpacing(14)
 
         self.stack = QStackedWidget()
         self.tracker = TrackerPage(self)
@@ -2967,6 +3021,12 @@ class MainWindow(QMainWindow):
         self.notice_feed = notices.NoticeFeed()
         self.replay_misses = 0  # matches in a row whose replay couldn't be read
         self.miss_reason = "unreadable"
+        self._waiting_for_replays: list[tuple[datetime, dict | None]] = []
+        self._watched_replays = replays.ReplayFolder(self._replay_folder(), self.matches.started or datetime.now())
+        self._reading_replay: tuple[replays.ReplayFolder, replays.ReplayFile] | None = None
+        self._latest_replay: replays.ReplayCount | None = None
+        self._replay_may_be_incomplete = bool(self.matches.history
+                                             and self.matches.history[-1].get("vehicle_loot_unexplained", 0) >= 3)
         self.health_dismissed = False
         self._shown_notice: str | None = None
         QTimer.singleShot(20_000, self.run_auto_backup)
@@ -2982,7 +3042,11 @@ class MainWindow(QMainWindow):
         self.content_timer = QTimer(self)
         self.content_timer.timeout.connect(self.refresh_content)
         self.content_timer.start(2 * 3600 * 1000)
-        self.replay_counted.connect(self._on_replay_counted)
+        self.replay_read.connect(self._on_replay_read)
+        self.replay_timer = QTimer(self)
+        self.replay_timer.timeout.connect(self._poll_replays)
+        self.replay_timer.start(replays.POLL_INTERVAL_MS)
+        QTimer.singleShot(0, self._poll_replays)
 
         self.sender = Sender(
             self.settings["webhook_url"], self.settings["player_name"],
@@ -3106,7 +3170,8 @@ class MainWindow(QMainWindow):
 
     def update_is_safe(self) -> bool:
         """An automatic install waits for a quiet moment: no match with chests, and Fortnite not in front."""
-        return self.matches.current == 0 and not fortnite_focused() and not self.installing
+        return (self.matches.current == 0 and not self._waiting_for_replays and self._reading_replay is None
+                and not fortnite_focused() and not self.installing)
 
     def _try_auto_install(self) -> None:
         if self.settings["update_mode"] != "auto" or self.found_update is None or updater.running_exe() is None:
@@ -3173,38 +3238,85 @@ class MainWindow(QMainWindow):
 
     def finish_match(self, how: str) -> None:
         """Close the current match (end screen seen, new-match key or button) and start the next."""
-        record = self.matches.finish()
+        ended = datetime.now()
+        record = self.matches.finish(ended) if self.matches.current else None
         self.overlay.set_match(0)
         self._show_stats()
-        if record is None:
-            if how != "recap":
-                self.tracker.log("This match had no chests, so nothing was saved", ASH)
-            return
-        log.info("Match finished (%s): %d chests", how, record["chests"])
-        word = "chest" if record["chests"] == 1 else "chests"
-        self.tracker.log(f"Match finished: {record['chests']} {word}", GOLD)
-        scanner = replays.find_scanner() if self.settings["replay_count"] else None
+        if record is not None:
+            log.info("Match finished (%s): %d live chests", how, record["chests"])
+            self.tracker.log(f"Match finished with {record['chests']} live openings", GOLD)
+
+        scanner = self._replay_scanner()
         if scanner is None:
-            self._post_match(record["chests"])
-            self._share_match(record)
+            if record is not None:
+                self._post_match(record["chests"])
+                self._share_match(record)
+            elif how != "recap":
+                self.tracker.log("This match had no live openings", ASH)
             return
-        # The post waits for the replay's exact count (or for the search to give up).
-        self.tracker.log("Checking the replay for the exact count...", ASH)
-        folder = Path(self.settings["replay_folder"] or replays.default_replay_folder())
-        first_chest = datetime.fromisoformat(record["start"])
+        if record is None and (self._waiting_for_replays or (
+            self._latest_replay is not None and abs(self._latest_replay.end - ended) <= replays.SLACK
+        )):
+            return
+        self._waiting_for_replays.append((ended, record))
+        self._poll_replays()
+        self._show_replay_status()
+
+    def _poll_replays(self, now: datetime | None = None) -> None:
+        """Look for a finished recording even if Fortnite is minimized or skipped the recap screen."""
+        scanner = self._replay_scanner()
+        if self._closing.is_set() or self.paused or scanner is None:
+            return
+        now = now or datetime.now()
+        watch = self._watched_replays
+        if watch.path != self._replay_folder():
+            watch = self._watched_replays = replays.ReplayFolder(self._replay_folder(), now)
+        if self._reading_replay is not None:
+            return
+        replay = watch.next_file()
+        if replay is None:
+            waiting = []
+            for ended, record in self._waiting_for_replays:
+                if now - ended >= replays.GIVE_UP_AFTER:
+                    reason = "folder" if not watch.path.is_dir() else "unreadable" if watch.unreadable or watch.writing else "none"
+                    self._on_replay_counted(record, replays.Miss(reason))
+                else:
+                    waiting.append((ended, record))
+            self._waiting_for_replays = waiting
+            self._show_replay_status()
+            return
+
+        request = self._reading_replay = (watch, replay)
+        self._show_replay_status()
 
         def work() -> None:
             found = None
             try:
-                found = replays.count_match(first_chest, folder, scanner, stop=self._closing.is_set)
+                found = next(iter(replays.run_scan(scanner, [replay.path])), None)
             except Exception:
                 log.exception("Reading the replay failed")
-            if found is None and not self._closing.is_set():
-                found = replays.diagnose(first_chest, folder)
             if not self._closing.is_set():
-                self.replay_counted.emit(record, found)
+                self.replay_read.emit(request, found)
 
-        threading.Thread(target=work, daemon=True, name="replay-count").start()
+        threading.Thread(target=work, daemon=True, name="replay-read").start()
+
+    @Slot(object, object)
+    def _on_replay_read(self, request: tuple[replays.ReplayFolder, replays.ReplayFile], found: replays.ReplayCount | None) -> None:
+        if self._reading_replay != request:
+            return
+        self._reading_replay = None
+        watch, replay = request
+        watch.finish(replay, found is not None)
+        if (found is not None and watch is self._watched_replays and self.settings["replay_count"]
+                and (found.end + replays.SLACK).timestamp() >= watch.since):
+            self._waiting_for_replays = [
+                (ended, record) for ended, record in self._waiting_for_replays
+                if not (abs(ended - found.end) <= replays.SLACK and (
+                    record is None or found.start <= datetime.fromisoformat(record["start"]) <= found.end
+                ))
+            ]
+            self._on_replay_counted(None, found)
+        self._show_replay_status()
 
     def _post_match(self, chests: int) -> None:
         if chests < 1:
@@ -3297,37 +3409,45 @@ class MainWindow(QMainWindow):
             for treasure in finds[:5]:
                 self.poster.add_text(format_treasure(treasure["name"]))
 
-    def _on_replay_counted(self, record: dict, found) -> None:
+    def _on_replay_counted(self, record: dict | None, found: replays.ReplayCount | replays.Miss | None) -> None:
         if found is None or isinstance(found, replays.Miss):
             reason = found.reason if found else "unreadable"
-            log.info("No readable replay for the match at %s (%s); keeping the screen count", record["start"], reason)
-            self.tracker.log("Couldn't read the replay, so the screen count stands", ASH)
+            log.info("No readable match replay (%s); keeping the screen count", reason)
+            self.tracker.log("Replay unavailable. Live openings kept.", ASH)
             self._replay_missed(reason)
-            self._post_match(record["chests"])
-            self._share_match(record)
+            self._show_replay_status()
+            if record is not None:
+                self._post_match(record["chests"])
+                self._share_match(record)
             return
         self._replay_worked()
+        result = self.matches.apply_replay(record, found)
+        if result is None:
+            return
+        updated, change = result
+        if self._latest_replay is None or found.end >= self._latest_replay.end:
+            self._latest_replay = found
+            self._replay_may_be_incomplete = found.vehicle_loot_unexplained >= 3
         if found.note:
             log.info("Replay %s: %s", found.file, found.note)
-        change = self.matches.apply_replay(record, found.chests, found.opened, found.broken, found.kinds,
-                                           found.treasures, found.chest_times, found.chest_spots)
-        log.info("Replay %s: %d chests (%d opened, %d broken); screen had %d",
-                 found.file, found.chests, found.opened, found.broken, record["chests"])
+        log.info("Replay %s: %d chests (%d opened, %d broken), adjustment %+d",
+                 found.file, found.chests, found.opened, found.broken, change)
         changed = self.stats.add(change) if change else 0
         if changed:
             self.overlay.set_count(self.stats.total)
             if self.settings["webhook_url"] and self.settings["player_name"]:
                 self.sender.add(changed)
             self.tracker.stage.set_count(self.stats.total)
+        self.overlay.set_match(self.matches.current)
         self._show_stats()
-        word = "chest" if found.chests == 1 else "chests"
-        detail = f" ({found.opened} opened, {found.broken} broken)" if found.broken else ""
-        self.tracker.log(f"Replay count: {found.chests} {word}{detail}", GOLD)
+        self.tracker.log(f"Replay counted {found.opened} opened and {found.broken} broken", GOLD)
+        if found.vehicle_loot_unexplained >= 3:
+            self.tracker.log("Fortnite's replay may have missed some vehicle breaks", EMBER)
         for treasure in found.treasures:
             self.tracker.log(f"Treasure found: {treasure['name']}", GOLD)
         self._post_match(found.chests)
         self._post_treasures(found.treasures)
-        self._share_match(self.matches.find(record["start"]) or record)
+        self._share_match(updated)
 
     def export_match_history(self) -> None:
         name, _ = QFileDialog.getSaveFileName(
@@ -3542,6 +3662,11 @@ class MainWindow(QMainWindow):
         path.write_text(report.render_html(data, self.settings["clock_format"]), encoding="utf-8")
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "brand"):
+            self.brand.setVisible(event.size().width() >= 1080)
+
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if (event.type() == event.Type.WindowStateChange and self.isMinimized() and self.settings["minimize_to_tray"]
@@ -3553,7 +3678,8 @@ class MainWindow(QMainWindow):
 
     def _show_stats(self) -> None:
         self.overlay.set_last(self.matches.last_chests(), self.stats.session, self.matches.session_matches)
-        self.tracker.show_matches(self.matches)
+        self.tracker.show_matches(self.matches, self._latest_replay)
+        self._show_replay_status()
         if self.stack.currentWidget() in (self.report, self.treasures_page):
             self.stack.currentWidget().refresh()
         self.tracker.show_stats(self.stats)
@@ -3600,17 +3726,105 @@ class MainWindow(QMainWindow):
             missing.append("the chest prompt")
         return missing
 
+    def _replay_folder(self) -> Path:
+        return Path(self.settings["replay_folder"]) if self.settings["replay_folder"] else replays.default_replay_folder()
+
+    def _replay_scanner(self) -> Path | None:
+        return replays.find_scanner() if self.settings["replay_count"] else None
+
+    def set_replay_counting(self, enabled: bool) -> None:
+        self.settings.set(replay_count=enabled)
+        if enabled:
+            self._watched_replays = replays.ReplayFolder(self._replay_folder(), datetime.now())
+            self._replay_worked()
+            self._poll_replays()
+        else:
+            for _, record in self._waiting_for_replays:
+                if record is not None:
+                    self._post_match(record["chests"])
+                    self._share_match(record)
+            self._waiting_for_replays.clear()
+        self.restart_engine()
+        self._show_stats()
+
+    def open_replay_setup(self) -> None:
+        if not self.settings["replay_count"]:
+            self.setup.replay_count.setChecked(True)
+        elif not self._replay_folder().is_dir():
+            self.settings_page.browse()
+        else:
+            self.go_to(1)
+
+    def open_live_setup(self) -> None:
+        if not self.setup.prompt_step.is_open:
+            self.setup._open_step(self.setup.prompt_step)
+        self.go_to(1)
+
+    def _show_replay_status(self) -> None:
+        scanner = self._replay_scanner()
+        folder = self._replay_folder()
+        watch = self._watched_replays
+        self.tracker.new_match.setEnabled(self.matches.current > 0)
+        action = "Replay setup"
+        if not self.settings["replay_count"]:
+            color, status = ASH, "Replay counts off"
+            detail = "Turn on replay counts to include broken chests in your total."
+            action = "Enable replay counts"
+        elif self.paused:
+            color, status = ASH, "Replay tracking paused"
+            detail = "Resume tracking to pick up new match replays."
+        elif scanner is None:
+            color, status = EMBER, "Replay reader missing"
+            detail = "Use the Windows build with its bundled replay reader."
+        elif not folder.is_dir():
+            color, status = GOLD, "Replay folder missing"
+            detail = "Turn on Record Replays in Fortnite and finish a match to create the folder."
+            action = "Choose folder..."
+        elif self._reading_replay is not None:
+            color, status = MINT, "Reading replay"
+            detail = "Counting your opened and broken chests from the saved file."
+        elif self._waiting_for_replays or watch.writing:
+            color, status = GOLD, "Waiting for the replay"
+            detail = "Fortnite is finishing the file. The tracker will count it automatically."
+        elif watch.recording:
+            color, status = MINT, "Fortnite is recording"
+            detail = "Broken chests will appear in the match result after Fortnite saves the replay."
+        elif watch.unreadable or self.replay_misses:
+            color, status = GOLD, "Replay could not be counted"
+            reason = "unreadable" if watch.unreadable else self.miss_reason
+            detail = replays.MISS_TEXT[reason]
+        elif self._replay_may_be_incomplete:
+            color, status = GOLD, "Replay may be incomplete"
+            detail = "Loot along your drive suggests Fortnite may have omitted some vehicle breaks."
+        elif not watch.has_files and self._latest_replay is None:
+            color, status = GOLD, "Waiting for your first replay"
+            detail = "Turn on Record Replays in Fortnite and finish a match."
+        else:
+            color, status = MINT, "Watching for saved replays"
+            detail = "Broken chests count automatically after each match, even if you leave the results screen."
+        banner = self.tracker.replay_status
+        if banner.accessibleName() != status:
+            banner.setText(f"●  {status}")
+            banner.setAccessibleName(status)
+            banner.setStyleSheet(f"color: {color};")
+        self.tracker.replay_detail.setText(detail)
+        self.tracker.replay_action.setText(action)
+        self.setup.replay_feedback.setText(f"{status}. {detail}")
+        self.setup.replay_path.setText(str(folder))
+
     def restart_engine(self) -> None:
         if self.engine:
             self.engine.stop()
             self.engine.join(2)
             self.engine = None
         self._update_notice()
-        if self.missing_setup():
-            self.set_state("setup")
-            return
         threshold = min(0.99, max(0.5, float(self.settings["match_threshold"])))  # the meter's range
         matcher = PromptMatcher.from_folder(self.templates_dir, threshold)
+        matcher = matcher if matcher.templates else None
+        replay_enabled = self._replay_scanner() is not None
+        if matcher is None and not replay_enabled:
+            self.set_state("setup")
+            return
         try:
             remove_code = key_code(self.settings["remove_key"])
         except ValueError as error:
@@ -3635,15 +3849,19 @@ class MainWindow(QMainWindow):
             self.setup.match_capture.set_key("F8")
             self.setup.refresh_steps()
             match_code = VK_F8
-        try:
-            interact = interact_check(self.settings["interact_keys"])
-        except (ValueError, RuntimeError) as error:
-            log.error("Interact key problem: %s", error)
-            self.tracker.log(f"Interact key problem: {error}", EMBER)
-            self.set_state("setup")
-            return
+        interact = None
+        if matcher is not None:
+            try:
+                interact = interact_check(self.settings["interact_keys"])
+            except (ValueError, RuntimeError) as error:
+                log.error("Interact key problem: %s", error)
+                self.tracker.log(f"Interact key problem: {error}", EMBER)
+                if not replay_enabled:
+                    self.set_state("setup")
+                    return
+                matcher = None
         self.engine = WatchEngine(
-            matcher, interact, self.settings["search_area"],
+            matcher, interact or (lambda: False), self.settings["search_area"],
             self.chest.emit, self.engine_state.emit, self.match_score.emit, self.attempt.emit,
             remove_hotkey=remove_code, pause_hotkey=pause_code, on_pause=self.pause_pressed.emit,
             box_filter=self.box_filter,
@@ -3669,11 +3887,9 @@ class MainWindow(QMainWindow):
         self.restart_engine()
 
     def _update_notice(self) -> None:
-        missing = self.missing_setup()
-        self.tracker.notice_frame.setVisible(bool(missing))
-        if missing:
-            needed = missing[0] if len(missing) == 1 else f"{', '.join(missing[:-1])} and {missing[-1]}"
-            self.tracker.notice.setText(f"To start counting, add {needed}.")
+        missing = bool(self.missing_setup())
+        self.tracker.live_setup.setVisible(missing)
+        self.tracker.live_detail.setText("Counted after replay" if missing else "Live openings")
 
     def set_state(self, state: str) -> None:
         self.current_state = state
@@ -3735,9 +3951,11 @@ class MainWindow(QMainWindow):
             self.set_state("off")
             self.tracker.log("Paused. Nothing is counted until you resume.", ASH)
         else:
+            self._watched_replays = replays.ReplayFolder(self._replay_folder(), datetime.now())
             self.tracker.log("Resumed", MINT)
             if self.engine is None:
                 self.restart_engine()
+        self._show_replay_status()
 
     def set_overlay_scale(self, scale: float, save: bool = True) -> None:
         self.overlay.set_scale(scale)
@@ -3908,6 +4126,7 @@ class MainWindow(QMainWindow):
 
     def _shut_down(self) -> None:
         self._closing.set()
+        self.replay_timer.stop()
         self.content_timer.stop()
         self.backup_timer.stop()
         self.hour_timer.stop()

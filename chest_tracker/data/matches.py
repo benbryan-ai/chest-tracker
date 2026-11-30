@@ -26,6 +26,10 @@ def _clean(m: dict) -> dict:
     record = {"start": str(m["start"]), "end": str(m["end"]), "chests": int(m["chests"])}
     if m.get("source") in ("replay", "import"):
         record.update(source=m["source"], opened=max(0, int(m["opened"])), broken=max(0, int(m["broken"])))
+        if isinstance(m.get("replay_start"), str):
+            record["replay_start"] = m["replay_start"]
+        if isinstance(m.get("vehicle_loot_unexplained"), int) and m["vehicle_loot_unexplained"] > 0:
+            record["vehicle_loot_unexplained"] = m["vehicle_loot_unexplained"]
         if m.get("batch"):
             record["batch"] = str(m["batch"])
         kinds = replays.clean_kinds(m.get("kinds"))
@@ -53,31 +57,44 @@ class MatchLog:
 
     def __init__(self, path: Path, now: datetime | None = None):
         self.path = path
-        self.current = 0
-        self.started: datetime | None = None
+        self._opening_times: list[datetime] = []
         self.history: list[dict] = []
         self.session_matches = 0  # finished since the app started
         saved = read_json(path) or {}
+        now = now or datetime.now()
         try:
             history = saved.get("history", [])
             self.history = [_clean(m) for m in history if int(m["chests"]) >= 1][-MAX_HISTORY:]
-            self.current = max(0, int(saved.get("current", 0)))
-            if saved.get("started"):
-                self.started = datetime.fromisoformat(str(saved["started"]))
+            current = max(0, int(saved.get("current", 0)))
+            started = datetime.fromisoformat(str(saved["started"])) if saved.get("started") else None
         except (KeyError, TypeError, ValueError, AttributeError):
-            self.history, self.current, self.started = [], 0, None
-        now = now or datetime.now()
-        if self.current and (self.started is None or now - self.started > STALE_AFTER):
+            self.history, current, started = [], 0, None
+        times = saved.get("opening_times")
+        if isinstance(times, list) and len(times) == current:
+            try:
+                self._opening_times = [datetime.fromisoformat(stamp) for stamp in times]
+            except (TypeError, ValueError):
+                pass
+        if not self._opening_times and current:
+            # Older builds only saved the first opening time and the total for the current match.
+            self._opening_times = [started or now] * current
+        if self.current and (started is None or now - started > STALE_AFTER):
             self.finish(now)  # an old, forgotten match: close it rather than add to it
+
+    @property
+    def current(self) -> int:
+        return len(self._opening_times)
+
+    @property
+    def started(self) -> datetime | None:
+        return self._opening_times[0] if self._opening_times else None
 
     def add(self, amount: int, now: datetime | None = None) -> None:
         """Change this match's count (never below zero)."""
-        before = self.current
-        self.current = max(0, self.current + amount)
-        if before == 0 and self.current > 0:
-            self.started = now or datetime.now()
-        if self.current == 0:
-            self.started = None
+        if amount > 0:
+            self._opening_times.extend([now or datetime.now()] * amount)
+        elif amount < 0:
+            del self._opening_times[max(0, self.current + amount):]
         self.save()
 
     def finish(self, now: datetime | None = None) -> dict | None:
@@ -91,35 +108,61 @@ class MatchLog:
                 "chests": self.current,
             }
             self.history = (self.history + [record])[-MAX_HISTORY:]
-        self.current = 0
-        self.started = None
+        self._opening_times.clear()
         if record:
             self.session_matches += 1
         self.save()
         return record
 
-    def apply_replay(self, record: dict, chests: int, opened: int, broken: int, kinds: dict | None = None,
-                     treasures: list | None = None, chest_times: list | None = None,
-                     chest_spots: list | None = None) -> int:
-        """Replace a finished match's screen count with the replay's. Returns how many chests it changed by.
+    def replayed_starts(self) -> frozenset[str]:
+        return frozenset(m.get("replay_start", m["start"]) for m in self.history if m.get("source") == "replay")
 
-        `record` is what finish() returned. Returns 0 (and changes nothing) if it is no longer in the history.
-        """
+    def apply_replay(self, record: dict | None, replay: replays.ReplayCount) -> tuple[dict, int] | None:
+        """Save a finished replay once, and return the updated match and the change to the total."""
+        if replay.start_key in self.replayed_starts():
+            return None
+
+        updated = replay.as_match()
         for index in range(len(self.history) - 1, -1, -1):
             saved = self.history[index]
-            if saved["start"] == record["start"] and saved["end"] == record["end"]:
-                change = chests - saved["chests"]
-                updated = dict(saved, chests=chests, opened=opened, broken=broken, source="replay", kinds=kinds or {},
-                               treasures=treasures or [], chest_times=chest_times or [])
-                if chest_spots:
-                    updated["chest_spots"] = chest_spots
-                if chests >= 1:
-                    self.history[index] = updated
-                else:
-                    del self.history[index]  # a replay with no chests: nothing happened worth keeping
-                self.save()
-                return change
-        return 0
+            if record is not None:
+                if (saved["start"], saved["end"]) != (record["start"], record["end"]):
+                    continue
+            else:
+                try:
+                    start, end = (datetime.fromisoformat(saved[key]) for key in ("start", "end"))
+                except (ValueError, TypeError):
+                    continue
+                if not (replay.start <= start <= replay.end and abs(replay.end - end) <= replays.SLACK):
+                    continue
+            if saved.get("source") == "replay":
+                return None
+            # Keep the record's original identity, including the timestamp used by Discord match reports.
+            updated.update(start=saved["start"], end=saved["end"])
+            reconciled = self._take_replay_openings(replay) if record is None else 0
+            if replay.chests:
+                self.history[index] = updated
+            else:
+                del self.history[index]
+            self.save()
+            return updated, replay.chests - saved["chests"] - reconciled
+
+        if record is not None:
+            return None  # the history changed while this replay was being read
+        # The next match can already be underway when a replay finishes scanning.
+        # Reconcile only live openings that belong to the completed recording.
+        reconciled = self._take_replay_openings(replay)
+        if replay.chests:
+            self.history = sorted([*self.history, updated], key=lambda m: m["start"])[-MAX_HISTORY:]
+            self.session_matches += 1
+        if replay.chests or reconciled:
+            self.save()
+        return updated, replay.chests - reconciled
+
+    def _take_replay_openings(self, replay: replays.ReplayCount) -> int:
+        before = self.current
+        self._opening_times = [stamp for stamp in self._opening_times if not replay.start <= stamp <= replay.end]
+        return before - self.current
 
     def find(self, start: str) -> dict | None:
         """A saved match by its start time."""
@@ -186,6 +229,7 @@ class MatchLog:
         _write_json(self.path, {
             "current": self.current,
             "started": self.started.isoformat(timespec="seconds") if self.started else None,
+            "opening_times": [stamp.isoformat(timespec="milliseconds") for stamp in self._opening_times],
             "history": self.history,
         })
 

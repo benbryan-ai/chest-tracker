@@ -1056,7 +1056,7 @@ def run_recap(recap, match_open, seconds=1.4):
 
 def test_the_end_screen_ends_a_match_that_has_chests():
     recap = FakeRecap(True)
-    assert run_recap(recap, lambda: True)
+    assert run_recap(recap, lambda: True) == [1]
 
 
 def test_the_end_screen_is_not_even_checked_when_the_match_has_no_chests():

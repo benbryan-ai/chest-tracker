@@ -1,7 +1,6 @@
 # chest-scan
 
-Counts the chests a player searched (with `--json` it also lists where each was searched, as `ChestSpots`) in a Fortnite replay, including broken ones the screen can't see.
-Replays are only readable after the match ends.
+Counts the chests the recording player searched or broke in a completed Fortnite replay. The JSON output includes `Opened`, `Broken`, and `ChestSpots`. An already opened chest contributes one count when it later breaks. Fortnite can omit destruction events, including some vehicle breaks.
 
     chest-scan [--json] [--timeout SECONDS] [replay or folder]...
 

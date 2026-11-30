@@ -424,7 +424,7 @@ class WatchEngine(threading.Thread):
 
     def __init__(
         self,
-        matcher: PromptMatcher,
+        matcher: PromptMatcher | None,
         interact_used: Callable[[], bool],
         area: list[float],
         on_chest: Callable[[int, str], None],
@@ -447,7 +447,7 @@ class WatchEngine(threading.Thread):
         self.match_hotkey = match_hotkey
         self.on_new_match = on_new_match
         self.recap = recap  # spots the end-of-match screen; None = matches are ended by hand
-        self.match_open = match_open  # only look for the recap while a match has chests
+        self.match_open = match_open  # whether a recap could close a screen- or replay-counted match
         self.on_match_end = on_match_end
         self.box_filter = box_filter  # tells chests from ammo and fruit boxes; None = count everything
         self.matcher = matcher
@@ -479,7 +479,7 @@ class WatchEngine(threading.Thread):
             return None
 
     def _recap_showing(self, capture) -> bool:
-        """True if the end-of-match screen is up. Only checked while a match has chests."""
+        """True if an eligible match's end screen is up."""
         try:
             if not self.match_open():
                 return False
@@ -502,6 +502,7 @@ class WatchEngine(threading.Thread):
         pause_one = KeyEdge(self.pause_hotkey) if self.pause_hotkey is not None else None
         match_one = KeyEdge(self.match_hotkey) if self.match_hotkey is not None else None
         last_recap_check = 0.0
+        recap_visible = False
         was_focused = None
         reference = None
         lowest_similarity = 1.0
@@ -561,6 +562,19 @@ class WatchEngine(threading.Thread):
                 self.halt.wait(0.25)
                 continue
 
+            now = time.monotonic()
+            if self.recap is not None and now - last_recap_check >= 1.0:
+                last_recap_check = now
+                showing = self._recap_showing(capture)
+                if showing and not recap_visible:
+                    self.on_match_end()
+                recap_visible = showing
+
+            if self.matcher is None:
+                set_state("replay")
+                self.halt.wait(0.05)
+                continue
+
             try:
                 frame = capture.grab()
             except Exception as error:  # e.g. the screen is locked or a Windows prompt is up
@@ -579,11 +593,6 @@ class WatchEngine(threading.Thread):
                 black_since = None
             blank = black_since is not None and now - black_since >= self.BLACK_SECONDS
             set_state("black" if blank else "watching")
-
-            if self.recap is not None and now - last_recap_check >= 1.0:
-                last_recap_check = now
-                if self._recap_showing(capture):
-                    self.on_match_end()
 
             score = self.matcher.best_score(frame)
             seen = score >= self.matcher.threshold

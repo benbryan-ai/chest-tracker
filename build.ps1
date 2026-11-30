@@ -36,3 +36,4 @@ if (Test-Path $scannerExe) {
     --paths "$PSScriptRoot" `
     --distpath . --workpath build --specpath build `
     app.py
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path Chest-Tracker.exe)) { throw "Building Chest-Tracker.exe failed" }
