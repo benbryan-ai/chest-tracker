@@ -107,6 +107,45 @@ def parse_match_stats(content: str) -> tuple[int, int, int, int, int] | None:
     return start, chests, opened, broken, treasures
 
 
+# --- Chest positions: where a player searched chests in a match, shared (if they choose) for the group map ---
+
+_SPOTS_PATTERN = re.compile(r"\U0001F4CD <t:(\d{9,11}):[tTdDfFR]> · #(\d{1,3}) · ((?:-?\d{1,5},-?\d{1,5})(?: -?\d{1,5},-?\d{1,5})*)")
+SPOT_UNIT = 500  # positions are sent in 5 m steps (the replay's units are centimetres), which keeps the lines short
+MAX_SPOT_UNITS = 8000  # 40 km: farther than that is a misread
+SPOTS_PER_LINE = 100
+
+
+def format_spots(start: int, spots: list) -> list[str]:
+    """Lines for a match's chest positions ([x, y] in centimetres, or None), at most 100 positions to a line.
+
+    Each line says which position it starts at, so a long match is a few lines that rebuild the whole list.
+    """
+    points = [(round(s[0] / SPOT_UNIT), round(s[1] / SPOT_UNIT)) for s in spots if s]
+    points = [p for p in points if abs(p[0]) <= MAX_SPOT_UNITS and abs(p[1]) <= MAX_SPOT_UNITS][:MAX_MATCH_CHESTS]
+    lines = []
+    for offset in range(0, len(points), SPOTS_PER_LINE):
+        chunk = points[offset:offset + SPOTS_PER_LINE]
+        lines.append(f"\U0001F4CD <t:{int(start)}:f> · #{offset} · " + " ".join(f"{x},{y}" for x, y in chunk))
+    return lines
+
+
+def parse_spots(content: str) -> tuple[int, int, list[tuple[int, int]]] | None:
+    """(match start, index of the first position, positions in centimetres) from a positions line, else None."""
+    found = _SPOTS_PATTERN.fullmatch(content.strip())
+    if not found:
+        return None
+    start, offset = int(found[1]), int(found[2])
+    points = []
+    for pair in found[3].split(" "):
+        x, y = (int(v) for v in pair.split(","))
+        if abs(x) > MAX_SPOT_UNITS or abs(y) > MAX_SPOT_UNITS:
+            return None
+        points.append((x * SPOT_UNIT, y * SPOT_UNIT))
+    if len(points) > SPOTS_PER_LINE or offset + len(points) > MAX_MATCH_CHESTS:
+        return None
+    return start, offset, points
+
+
 # --- Fortnite stats: a player's own lifetime or season numbers, shared so the group can compare ---
 
 _FORTNITE_PATTERN = re.compile(

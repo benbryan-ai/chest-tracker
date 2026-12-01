@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 
 from chest_tracker.stats import boards
-from chest_tracker.group.protocol import parse_delta, parse_fortnite_stats, parse_match, parse_match_stats
+from chest_tracker.group.protocol import parse_delta, parse_fortnite_stats, parse_match, parse_match_stats, parse_spots
 from chest_tracker.group.reports import GroupReports, format_report
 from chest_tracker.group.store import Store
 
@@ -28,6 +28,13 @@ def ingest(store: Store, message) -> bool:
         shared = parse_fortnite_stats(message.content)
         if shared is not None:
             store.record_fortnite(message.author.name, *shared)
+            return True
+        shared_spots = parse_spots(message.content)
+        if shared_spots is not None:
+            start, offset, points = shared_spots
+            if start > message.created_at.timestamp() + 86400:
+                return False
+            store.record_spots(message.author.name, start, offset, points)
             return True
         stats = parse_match_stats(message.content)
         if stats is None:

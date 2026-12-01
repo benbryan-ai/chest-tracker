@@ -38,6 +38,8 @@ class ReplayCount:
     chest_times: list = field(default_factory=list)  # when each chest was searched, Unix seconds (UTC)
     chest_spots: list = field(default_factory=list)  # where you stood at each search, [x, y] in centimetres (or None)
     vehicle_loot_unexplained: int = 0
+    chest_kinds: list = field(default_factory=list)  # the type of each search, same order as chest_times
+    chest_broken: list = field(default_factory=list)  # 1 where that chest was broken instead of opened
 
     @property
     def start_key(self) -> str:
@@ -50,6 +52,7 @@ class ReplayCount:
             "replay_start": self.start_key, "vehicle_loot_unexplained": self.vehicle_loot_unexplained,
             "kinds": self.kinds, "treasures": self.treasures, "chest_times": self.chest_times,
             **({"chest_spots": self.chest_spots} if self.chest_spots else {}),
+            **({"chest_kinds": self.chest_kinds, "chest_broken": self.chest_broken} if self.chest_kinds else {}),
         }
 
 
@@ -123,6 +126,20 @@ def clean_spots(raw) -> list:
     return spots if any(spots) else []
 
 
+def clean_chest_kinds(raw) -> list:
+    """The type name of each searched chest, or [] when the list isn't usable."""
+    if not isinstance(raw, list):
+        return []
+    kinds = [k.strip()[:40] if isinstance(k, str) and k.strip() else "Chest" for k in raw[:MAX_TIMES]]
+    return kinds
+
+
+def clean_chest_broken(raw, count: int) -> list:
+    """1 for each chest that was broken, 0 for opened, as long as `count` entries."""
+    values = [1 if v in (1, True) else 0 for v in raw[:count]] if isinstance(raw, list) else []
+    return values + [0] * (count - len(values))
+
+
 def clean_treasures(raw) -> list:
     """Treasure finds as {"name", "kind", "golden", "at"}; anything malformed is dropped."""
     found = []
@@ -163,7 +180,13 @@ def parse_scan(entry: dict) -> ReplayCount | None:
     note = str(entry.get("WhyNot") or "") if entry.get("CountsAsMatch") is False else ""
     return ReplayCount(str(entry.get("File", "")), chests, opened, broken, start, end, note,
                        clean_kinds(entry.get("Kinds")), clean_treasures(entry.get("Treasures")),
-                       clean_times(entry.get("ChestTimes")), clean_spots(entry.get("ChestSpots")), unexplained)
+                       clean_times(entry.get("ChestTimes")), clean_spots(entry.get("ChestSpots")), unexplained,
+                       *_per_chest(entry))
+
+
+def _per_chest(entry: dict) -> tuple[list, list]:
+    kinds = clean_chest_kinds(entry.get("ChestKinds"))
+    return kinds, clean_chest_broken(entry.get("ChestBroken"), len(kinds)) if kinds else []
 
 
 def run_scan(scanner: Path, files: list[Path], timeout: float = SCAN_TIMEOUT) -> list[ReplayCount]:

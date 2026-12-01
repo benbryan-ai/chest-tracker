@@ -42,6 +42,8 @@ def sample_matches(content) -> list[dict]:
             "chest_times": [int((start + timedelta(minutes=2 + k)).timestamp()) for k in range(chests)],
         }
         record["chest_spots"] = sample_spots(index, chests)
+        record["chest_kinds"] = sample_kinds(index, chests)
+        record["chest_broken"] = [1 if (index + n) % 9 == 0 else 0 for n in range(chests)]
         if index in (1, 4, 9) and prizes:
             prize = prizes[index % len(prizes)]
             record["treasures"] = [{
@@ -50,6 +52,12 @@ def sample_matches(content) -> list[dict]:
             }]
         history.append(record)
     return list(reversed(history))
+
+
+def sample_kinds(seed: int, count: int) -> list[str]:
+    import random
+    rng = random.Random(seed + 100)
+    return rng.choices(["Chest", "Rare chest", "Buried chest", "Sprite chest (rare)"], weights=[70, 12, 15, 3], k=count)
 
 
 def sample_spots(seed: int, count: int) -> list[list[int]]:
@@ -113,6 +121,9 @@ def main(out: Path) -> None:
     for name, index in shots:
         win.go_to(index)
         win._page_shown(index)
+        if name == "map":
+            win.map_page.colour.setCurrentIndex(win.map_page.colour.findData("type"))
+            win.map_page.set_colour()
         if name == "treasures":
             win.treasures_page.week_box.setCurrentIndex(1)  # week 2, which has prizes and sample finds
             win.treasures_page.refresh()

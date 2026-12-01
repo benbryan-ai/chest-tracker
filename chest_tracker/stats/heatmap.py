@@ -9,8 +9,36 @@ MIN_SPAN = 150_000  # never zoom in closer than 1.5 km across, so a few chests d
 STEP = 50_000  # the map's size is rounded up to this, so the grid lines land on round numbers
 
 
-def spots(history: list[dict], period: str, now: datetime, season_start: str = "", match: str = "") -> list[tuple[int, int]]:
-    """The positions of every chest searched in the period's matches that were read from a replay."""
+# How the map colours its dots: a glow where there are many, the type of each chest, or opened against broken.
+MODES = (("heat", "Heat"), ("type", "Chest type"), ("broken", "Opened or broken"))
+KIND_COLOURS = {  # the names the replay reader gives each chest type
+    "Chest": "#F0B93C", "Rare chest": "#B07CFF", "Buried chest": "#D9824A", "Sprite chest (rare)": "#4FD1E8",
+}
+OTHER_KIND_COLOUR = "#E8E8E8"
+UNKNOWN_COLOUR = "#7F8796"
+OPENED_COLOUR, BROKEN_COLOUR = "#5FD3A0", "#FF6B5E"
+
+
+def kind_colour(kind: str | None) -> str:
+    if kind is None:
+        return UNKNOWN_COLOUR
+    return KIND_COLOURS.get(kind, OTHER_KIND_COLOUR)
+
+
+def legend(mode: str, kinds: list[str]) -> list[tuple[str, str]]:
+    """(name, colour) entries for the map's key."""
+    if mode == "type":
+        names = [k for k in KIND_COLOURS if k in kinds] + sorted(k for k in set(kinds) if k not in KIND_COLOURS and k)
+        entries = [(name, kind_colour(name)) for name in names]
+        if None in kinds:
+            entries.append(("Not recorded", UNKNOWN_COLOUR))
+        return entries
+    if mode == "broken":
+        return [("Opened", OPENED_COLOUR), ("Broken", BROKEN_COLOUR)]
+    return []
+
+
+def chosen_matches(history: list[dict], period: str, now: datetime, season_start: str = "", match: str = "") -> list[dict]:
     chosen = history
     if period == "match":
         chosen = [m for m in history if m.get("start") == match]
@@ -20,12 +48,31 @@ def spots(history: list[dict], period: str, now: datetime, season_start: str = "
         since = boards.period_start(period, now, season_start)
         if since is not None:
             chosen = [m for m in history if _started(m) >= since]
+    return chosen
+
+
+def spots(history: list[dict], period: str, now: datetime, season_start: str = "", match: str = "") -> list[tuple[int, int]]:
+    """The positions of every chest searched in the period's matches that were read from a replay."""
+    return [(x, y) for x, y, _kind, _broken in details(history, period, now, season_start, match)]
+
+
+def details(history: list[dict], period: str, now: datetime, season_start: str = "", match: str = "") -> list[tuple]:
+    """(x, y, chest type, broken) for each position; type and broken are None for matches that didn't record them."""
     found = []
-    for match in chosen:
-        for spot in match.get("chest_spots") or []:
+    for match in chosen_matches(history, period, now, season_start, match):
+        kinds, broken = match.get("chest_kinds") or [], match.get("chest_broken") or []
+        for index, spot in enumerate(match.get("chest_spots") or []):
             if spot:
-                found.append((int(spot[0]), int(spot[1])))
+                found.append((int(spot[0]), int(spot[1]), kinds[index] if index < len(kinds) else None,
+                              bool(broken[index]) if index < len(broken) and index < len(kinds) else None))
     return found
+
+
+def group_spots(rows: list[tuple], period: str, now: datetime, season_start: str = "") -> tuple[list[tuple[int, int]], int]:
+    """The group's shared positions for a period (rows are (player, match start, x, y)), and how many players."""
+    since = boards.period_start(period, now, season_start) if period in ("week", "season") else None
+    chosen = [r for r in rows if since is None or r[1] >= since]
+    return [(r[2], r[3]) for r in chosen], len({r[0].lower() for r in chosen})
 
 
 def _started(match: dict) -> float:

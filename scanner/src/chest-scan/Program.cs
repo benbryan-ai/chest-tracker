@@ -154,6 +154,9 @@ static ScanResult Scan(FileInfo file, TimeSpan timeout)
             result.ChestTimes = byTime.Select(c => Epoch(c.TimeSeconds)).ToList();
             // Where the player stood at each search (same order as ChestTimes); null when the replay doesn't say.
             result.ChestSpots = byTime.Select(c => c.X is float x && c.Y is float y ? new[] { (int)x, (int)y } : null).ToList();
+            // What each search was and whether the chest was broken instead of opened (same order as ChestTimes).
+            result.ChestKinds = byTime.Select(c => L.Name(ChestKinds.Canonical(c.Kind))).ToList();
+            result.ChestBroken = byTime.Select(c => c.Destroyed ? 1 : 0).ToList();
             result.Treasures = match.TreasureFinds.Select(t => new TreasureOut
             {
                 Name = t.DisplayName,
@@ -201,6 +204,8 @@ internal sealed class ScanResult
     /// <summary>When each counted chest was searched (Unix seconds, UTC): treasure odds depend on the hour.</summary>
     public List<long>? ChestTimes { get; set; }
     public List<int[]?>? ChestSpots { get; set; }
+    public List<string>? ChestKinds { get; set; }
+    public List<int>? ChestBroken { get; set; }
     public List<TreasureOut>? Treasures { get; set; }
 }
 

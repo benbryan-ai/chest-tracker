@@ -3,6 +3,15 @@
 Each release's text on GitHub, and the "What's new" box in the app, is the section below with that version's heading.
 Add a new `## vX.Y.Z` section at the top before tagging a release.
 
+## v2.2.0
+
+The group chest map, map colours, and a better console counter. If you're updating from an older version, the notes for v2.1.0 and the ones before it (below) also apply.
+
+- **Group map.** On the Map tab, **Show > Group** draws the chest positions your group has shared. Sharing is off by default: tick **Share my chest positions with the group** to send where you searched (rounded to about 5 metres) to your group's channel, this season's matches first and then each new replay-counted match. Members on older versions simply don't appear until they update.
+- **Colour by.** The map can colour dots by chest type (chest, rare, buried, sprite) or by opened against broken, with a key. Older matches don't have this saved; run **Count my past replays** again to add it.
+- **Console counter.** The page adds **+1 broken chest**, an **End match** button that sends the match's chests, opened and broken counts to the match leaderboards, and an install-to-home-screen option that keeps working offline.
+- **Replay reader.** The scanner now says what each searched chest was and whether it was broken.
+
 ## v2.1.0
 
 Replays are now picked up in the background, and the Tracker shows opened and broken chests. Most of this comes from [masonoschomaeker-ops/chest-tracker](https://github.com/masonoschomaeker-ops/chest-tracker), a fork of this project. Thank you to its author. If you're updating from an older version, the notes for v2.0.3 and the ones before it (below) also apply.

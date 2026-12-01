@@ -65,6 +65,8 @@ DEFAULTS = {
     "map_dx": 0.5,
     "map_dy": 0.5,
     "map_default": [],
+    "map_colour": "heat",
+    "share_map": False,
     "fortnite_posted": {},
 }
 

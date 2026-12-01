@@ -46,6 +46,10 @@ def _clean(m: dict) -> dict:
         spots = replays.clean_spots(m.get("chest_spots"))
         if spots:
             record["chest_spots"] = spots
+        chest_kinds = replays.clean_chest_kinds(m.get("chest_kinds"))
+        if chest_kinds:
+            record["chest_kinds"] = chest_kinds
+            record["chest_broken"] = replays.clean_chest_broken(m.get("chest_broken"), len(chest_kinds))
     return record
 
 

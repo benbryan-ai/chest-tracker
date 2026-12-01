@@ -161,3 +161,65 @@ def test_map_page_single_match_picker(window):
     page.period.setCurrentIndex(page.period.findData("all"))
     page.refresh()
     assert page.match_box.isHidden()
+
+
+def test_details_and_legend():
+    history = [
+        {"start": "2026-11-18T10:00:00", "chest_spots": [[1, 2], [3, 4], None, [5, 6]],
+         "chest_kinds": ["Chest", "Rare chest", "Chest", "Buried chest"], "chest_broken": [0, 1, 0, 0]},
+        {"start": "2026-11-19T10:00:00", "chest_spots": [[7, 8]]},  # an older record with no types
+    ]
+    items = heatmap.details(history, "all", datetime(2026, 11, 20))
+    assert items == [(1, 2, "Chest", False), (3, 4, "Rare chest", True), (5, 6, "Buried chest", False),
+                     (7, 8, None, None)]
+    assert heatmap.spots(history, "all", datetime(2026, 11, 20)) == [(1, 2), (3, 4), (5, 6), (7, 8)]
+    names = [n for n, _ in heatmap.legend("type", [i[2] for i in items])]
+    assert names == ["Chest", "Rare chest", "Buried chest", "Not recorded"]
+    assert heatmap.legend("broken", []) == [("Opened", heatmap.OPENED_COLOUR), ("Broken", heatmap.BROKEN_COLOUR)]
+    assert heatmap.legend("heat", ["Chest"]) == []
+    assert heatmap.kind_colour("Mystery chest") == heatmap.OTHER_KIND_COLOUR
+
+
+def test_group_spots_by_period():
+    rows = [("Ana", 1_794_000_000, 1, 2), ("ana", 1_794_000_000, 3, 4), ("Ben", 1_000_000_000, 5, 6)]
+    points, players = heatmap.group_spots(rows, "all", datetime(2026, 11, 20))
+    assert len(points) == 3 and players == 2
+    points, players = heatmap.group_spots(rows, "week", datetime.fromtimestamp(1_794_000_000 + 86400))
+    assert points == [(1, 2), (3, 4)] and players == 1
+
+
+def test_map_page_colours_group_and_sharing(window):
+    window.matches.history[:] = [{
+        "start": "2026-11-18T22:30:00", "end": "2026-11-18T22:50:00", "chests": 2,
+        "chest_spots": [[100000, 50000], [120000, 70000]], "chest_kinds": ["Chest", "Rare chest"],
+        "chest_broken": [0, 1]}]
+    page = window.map_page
+    page.colour.setCurrentIndex(page.colour.findData("type"))
+    page.set_colour()
+    assert window.settings["map_colour"] == "type"
+    assert page.view.mode == "type" and [n for n, _ in page.view.key] == ["Chest", "Rare chest"]
+    page.grab()
+    page.colour.setCurrentIndex(page.colour.findData("broken"))
+    page.set_colour()
+    assert page.view.tags == [("Chest", False), ("Rare chest", True)]
+    page.grab()
+    # the group source shows what the bot saved
+    page.set_group([("Ana", 1_794_000_000, 10000, 20000), ("Ben", 1_794_000_100, 30000, 40000)])
+    page.source.setCurrentIndex(page.source.findData("group"))
+    page.refresh()
+    assert page.count.text() == "2 chests from 2 players" and not page.colour.isEnabled()
+    page.grab()
+    page.source.setCurrentIndex(page.source.findData("mine"))
+    page.refresh()
+    assert page.colour.isEnabled()
+    # sharing sends lines only when on, with a webhook and name
+    sent = []
+    window.stats_poster.add_text = sent.append
+    window.settings.set(webhook_url="https://discord.com/api/webhooks/1/abc", player_name="Ben", share_map=False)
+    window._share_spots(window.matches.history[0])
+    assert sent == []
+    window.settings.set(share_map=True)
+    window._share_spots(window.matches.history[0])
+    assert len(sent) == 1 and sent[0].startswith("\U0001F4CD")
+    sent.clear()
+    assert window.share_map_history() in (0, 1)

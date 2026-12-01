@@ -27,6 +27,14 @@ class Store:
                 treasures INTEGER NOT NULL,
                 UNIQUE (player, start)
             );
+            CREATE TABLE IF NOT EXISTS spots (
+                player TEXT NOT NULL COLLATE NOCASE,
+                start INTEGER NOT NULL,
+                idx INTEGER NOT NULL,
+                x INTEGER NOT NULL,
+                y INTEGER NOT NULL,
+                PRIMARY KEY (player, start, idx)
+            );
             CREATE TABLE IF NOT EXISTS fortnite (
                 player TEXT NOT NULL COLLATE NOCASE,
                 window TEXT NOT NULL,
@@ -69,6 +77,24 @@ class Store:
             (player, start, chests, opened, broken, treasures),
         )
         self.db.commit()
+
+    def record_spots(self, player: str, start: int, offset: int, points: list[tuple[int, int]]) -> None:
+        """Save a chunk of a match's chest positions. The first chunk replaces whatever was saved for that match."""
+        if offset == 0:
+            self.db.execute("DELETE FROM spots WHERE player = ? AND start = ?", (player, start))
+        self.db.executemany(
+            "INSERT OR REPLACE INTO spots (player, start, idx, x, y) VALUES (?, ?, ?, ?, ?)",
+            [(player, start, offset + i, x, y) for i, (x, y) in enumerate(points)],
+        )
+        self.db.commit()
+
+    def spot_points(self, since: int | None = None, limit: int = 30000) -> list[tuple[str, int, int, int]]:
+        """(player, match start, x, y) for the group's shared chest positions, newest matches first."""
+        rows = self.db.execute(
+            "SELECT player, start, x, y FROM spots WHERE start >= ? ORDER BY start DESC, idx LIMIT ?",
+            (since or 0, limit),
+        ).fetchall()
+        return [tuple(r) for r in rows]
 
     def record_fortnite(self, player: str, window: str, wins: int, kills: int, matches: int, kd: float,
                         minutes: int) -> None:

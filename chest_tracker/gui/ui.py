@@ -2393,6 +2393,9 @@ class MapView(QWidget):
     def __init__(self):
         super().__init__()
         self.points: list[tuple[int, int]] = []
+        self.tags: list[tuple | None] = []  # (chest type, broken) for each point, or None
+        self.mode = "heat"
+        self.key: list[tuple[str, str]] = []
         self.picture: QPixmap | None = None
         self.scale, self.dx, self.dy = heatmap.DEFAULT_SCALE, 0.5, 0.5
         self._drag: QPointF | None = None
@@ -2400,8 +2403,12 @@ class MapView(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-    def set_points(self, points: list[tuple[int, int]]) -> None:
+    def set_points(self, points: list[tuple[int, int]], tags: list | None = None, mode: str = "heat",
+                   key: list | None = None) -> None:
         self.points = points
+        self.tags = tags if tags is not None and len(tags) == len(points) else [None] * len(points)
+        self.mode = mode
+        self.key = key or []
         self.update()
 
     def set_picture(self, picture: QPixmap | None) -> None:
@@ -2428,24 +2435,53 @@ class MapView(QWidget):
         else:
             self._paint_grid(painter)
 
-    def _glow(self, painter: QPainter, centre: QPointF, radius: float) -> None:
+    def _glow(self, painter: QPainter, centre: QPointF, radius: float, tag: tuple | None = None) -> None:
+        if self.mode == "heat":
+            colour = QColor(255, 80, 60)
+        elif self.mode == "type":
+            colour = QColor(heatmap.kind_colour(tag[0] if tag else None))
+        else:
+            known = tag is not None and tag[1] is not None
+            colour = QColor(heatmap.UNKNOWN_COLOUR if not known else (heatmap.BROKEN_COLOUR if tag[1] else heatmap.OPENED_COLOUR))
         glow = QRadialGradient(centre, radius)
-        glow.setColorAt(0.0, QColor(255, 80, 60, 170))
-        glow.setColorAt(1.0, QColor(255, 80, 60, 0))
+        glow.setColorAt(0.0, QColor(colour.red(), colour.green(), colour.blue(), 170 if self.mode == "heat" else 90))
+        glow.setColorAt(1.0, QColor(colour.red(), colour.green(), colour.blue(), 0))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(glow)
         painter.drawEllipse(centre, radius, radius)
-        painter.setBrush(QColor(255, 255, 255))
-        painter.drawEllipse(centre, 2.0, 2.0)
+        if self.mode == "heat":
+            painter.setBrush(QColor(255, 255, 255))
+            painter.drawEllipse(centre, 2.0, 2.0)
+        else:
+            painter.setPen(QPen(QColor(0, 0, 0, 160), 1))
+            painter.setBrush(colour)
+            painter.drawEllipse(centre, 3.2, 3.2)
+
+    def _paint_key(self, painter: QPainter, box: QRectF) -> None:
+        """A small key for the colours, in the picture's bottom-right corner."""
+        if not self.key:
+            return
+        painter.setFont(QFont(self.font().family(), 9))
+        y = box.bottom() - 12 - 16 * (len(self.key) - 1)
+        for name, colour in self.key:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 150))
+            painter.drawRoundedRect(QRectF(box.right() - 160, y - 11, 150, 16), 4, 4)
+            painter.setBrush(QColor(colour))
+            painter.drawEllipse(QPointF(box.right() - 150, y - 3), 4, 4)
+            painter.setPen(QColor(BONE))
+            painter.drawText(QPointF(box.right() - 140, y), name)
+            y += 16
 
     def _paint_on_picture(self, painter: QPainter) -> None:
         box = self._picture_box()
         painter.drawPixmap(box, self.picture, QRectF(self.picture.rect()))
         painter.setClipRect(box)
-        for point in self.points:
+        for point, tag in zip(self.points, self.tags):
             u, v = heatmap.place(point, self.scale, self.dx, self.dy)
-            self._glow(painter, QPointF(box.left() + u * box.width(), box.top() + v * box.width()), max(8.0, box.width() * 0.012))
+            self._glow(painter, QPointF(box.left() + u * box.width(), box.top() + v * box.width()), max(8.0, box.width() * 0.012), tag)
         painter.setClipping(False)
+        self._paint_key(painter, box)
         painter.setPen(QColor(BONE))
         painter.setFont(QFont(self.font().family(), 9))
         painter.drawText(QPointF(box.left() + 10, box.bottom() - 10),
@@ -2468,8 +2504,9 @@ class MapView(QWidget):
         for gy in range(-(-top // step) * step, top + size + 1, step):
             y = box.top() + (gy - top) * scale
             painter.drawLine(QPointF(box.left() + 6, y), QPointF(box.right() - 6, y))
-        for px, py in self.points:
-            self._glow(painter, QPointF(box.left() + (px - left) * scale, box.top() + (py - top) * scale), max(7.0, side * 0.018))
+        for (px, py), tag in zip(self.points, self.tags):
+            self._glow(painter, QPointF(box.left() + (px - left) * scale, box.top() + (py - top) * scale), max(7.0, side * 0.018), tag)
+        self._paint_key(painter, box)
         bar_length = step * scale
         painter.setPen(QPen(QColor(BONE), 2))
         y = box.bottom() - 16
@@ -2600,6 +2637,29 @@ class MapPage(QWidget):
         fit.addWidget(self.save_default)
         fit.addStretch(1)
         layout.addLayout(fit)
+        extra = QHBoxLayout()
+        extra.addWidget(label("Show", "muted"))
+        self.source = QComboBox()
+        self.source.addItem("My chests", "mine")
+        self.source.addItem("Group", "group")
+        self.source.activated.connect(lambda _: self.refresh())
+        extra.addWidget(self.source)
+        extra.addWidget(label("Colour by", "muted"))
+        self.colour = QComboBox()
+        for key, text in heatmap.MODES:
+            self.colour.addItem(text, key)
+        self.colour.setCurrentIndex(max(0, self.colour.findData(window.settings["map_colour"])))
+        self.colour.activated.connect(self.set_colour)
+        extra.addWidget(self.colour)
+        self.share = QCheckBox("Share my chest positions with the group")
+        self.share.setToolTip("Sends where you searched chests to your group's Discord channel, for the group map. "
+                              "Needs your webhook and player name. You can turn it off any time.")
+        self.share.setChecked(bool(window.settings["share_map"]))
+        self.share.toggled.connect(self.set_share)
+        extra.addWidget(self.share)
+        extra.addStretch(1)
+        layout.addLayout(extra)
+        self.group_rows: list[tuple] = []
         self.areas = label("", "muted", wrap=True)
         layout.addWidget(self.areas)
         self.view = MapView()
@@ -2684,8 +2744,38 @@ class MapPage(QWidget):
         self.window_.settings.set(map_mirror=on)
         self.refresh()
 
+    def set_colour(self, _index: int = 0) -> None:
+        self.window_.settings.set(map_colour=self.colour.currentData())
+        self.refresh()
+
+    def set_share(self, on: bool) -> None:
+        self.window_.settings.set(share_map=on)
+        if on:
+            self.window_.share_map_history()
+
+    def set_group(self, rows: list[tuple]) -> None:
+        """The group's shared positions, from the bot's database."""
+        self.group_rows = rows
+        if self.source.currentData() == "group":
+            self.refresh()
+
     def refresh(self) -> None:
         w = self.window_
+        group = self.source.currentData() == "group"
+        self.colour.setEnabled(not group)
+        self.match_box.setVisible(False)
+        if group:
+            period = self.period.currentData()
+            found, players = heatmap.group_spots(self.group_rows, period if period in ("week", "season") else "all",
+                                                 datetime.now(), w.settings["season_start"])
+            areas = heatmap.top_areas(found)
+            self.areas.setText("Most searched: " + " · ".join(f"{name} ({count})" for name, count in areas) if areas else "")
+            turned = [heatmap.orient(p, int(w.settings["map_rotation"]), bool(w.settings["map_mirror"])) for p in found]
+            self.view.set_points(turned)
+            who = f"{players} player{'' if players == 1 else 's'}"
+            self.count.setText(f"{len(found):,} chests from {who}" if found else
+                               "No shared positions yet. Group members turn on sharing on this tab.")
+            return
         single = self.period.currentData() == "match"
         if single:
             wanted = self.match_box.currentData()
@@ -2698,12 +2788,15 @@ class MapPage(QWidget):
             self.match_box.setCurrentIndex(max(0, index))
             self.match_box.blockSignals(False)
         self.match_box.setVisible(single)
-        found = heatmap.spots(w.matches.history, self.period.currentData(), datetime.now(), w.settings["season_start"],
-                              self.match_box.currentData() or "")
+        items = heatmap.details(w.matches.history, self.period.currentData(), datetime.now(), w.settings["season_start"],
+                                self.match_box.currentData() or "")
+        found = [(x, y) for x, y, _kind, _broken in items]
         areas = heatmap.top_areas(found)
         self.areas.setText("Most searched: " + " · ".join(f"{name} ({count})" for name, count in areas) if areas else "")
         turned = [heatmap.orient(p, int(w.settings["map_rotation"]), bool(w.settings["map_mirror"])) for p in found]
-        self.view.set_points(turned)
+        mode = self.colour.currentData()
+        key = heatmap.legend(mode, [kind for _x, _y, kind, _b in items])
+        self.view.set_points(turned, [(kind, broken) for _x, _y, kind, broken in items], mode, key)
         self.count.setText(f"{len(found):,} chests shown" if found else "No positions yet")
 
 
@@ -3344,6 +3437,36 @@ class MainWindow(QMainWindow):
             line = self._stats_line(record)
             if line:
                 self.stats_poster.add_text(line)
+        self._share_spots(record)
+
+    def _share_spots(self, record: dict) -> None:
+        """If sharing is on, send where a replay-counted match's chests were searched, for the group map."""
+        s = self.settings
+        if not (s["share_map"] and s["webhook_url"] and s["player_name"] and record.get("chest_spots")):
+            return
+        try:
+            start = int(datetime.fromisoformat(record["start"]).timestamp())
+        except (KeyError, ValueError):
+            return
+        for line in protocol.format_spots(start, record["chest_spots"]):
+            self.stats_poster.add_text(line)
+
+    def share_map_history(self) -> int:
+        """Send the chest positions of this season's matches (the newest few) to the group. Returns the matches sent."""
+        if not (self.settings["webhook_url"] and self.settings["player_name"]):
+            return 0
+        since = boards.period_start("season", datetime.now(), self.settings["season_start"])
+        sent = 0
+        for record in self.matches.history[-40:]:
+            try:
+                if since is not None and datetime.fromisoformat(record["start"]).timestamp() < since:
+                    continue
+            except (KeyError, ValueError):
+                continue
+            if record.get("chest_spots"):
+                self._share_spots(record)
+                sent += 1
+        return sent
 
     def share_match_history(self) -> int:
         """Send the matches since the season began (the newest few hundred). Returns how many were queued."""
@@ -4082,11 +4205,12 @@ class MainWindow(QMainWindow):
         self.stats.roll_over()
         self._show_stats()
         path = self.folder / "chests.db"
-        rows, total, data, fortnite = [], 0, {}, {}
+        rows, total, data, fortnite, group_spots = [], 0, {}, {}, []
         if path.exists():
             store = Store.read_only(path)
             try:
                 rows, total = store.leaderboard(), store.total()
+                group_spots = store.spot_points()
                 now = datetime.now()
                 for key, _ in boards.PERIODS:
                     since = boards.period_start(key, now, self.settings["season_start"])
@@ -4096,9 +4220,10 @@ class MainWindow(QMainWindow):
                 data, fortnite = {}, {}
             finally:
                 store.db.close()
-        seen = (rows, total, data, fortnite)
+        seen = (rows, total, data, fortnite, group_spots)
         if seen != self._board_state:  # rebuild only when something changed
             self._board_state = seen
+            self.map_page.set_group(group_spots)
             self.leaderboard_seen = (rows, total)
             self.group.show_board(data, total, fortnite)
 

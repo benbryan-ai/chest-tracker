@@ -68,6 +68,7 @@ def make_plan(counts: list[ReplayCount], history: list[dict], since: datetime) -
             m = covered[0][1]
             if (r.kinds and "kinds" not in m) or (r.chest_times and "chest_times" not in m) \
                     or (r.chest_spots and "chest_spots" not in m) \
+                    or (r.chest_kinds and "chest_kinds" not in m) \
                     or (m.get("opened"), m.get("broken")) != (r.opened, r.broken) \
                     or m.get("vehicle_loot_unexplained", 0) != r.vehicle_loot_unexplained:
                 plan.replaced.append({"old": [m], "new": record})
