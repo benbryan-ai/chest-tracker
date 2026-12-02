@@ -16,7 +16,7 @@ node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node to ru
 def run_js(script: str):
     """Run a little script against the console page's counting code and return what it printed as JSON."""
     code = f"const c = require({json.dumps(str(CONSOLE / 'counter.js'))});\n{script}"
-    out = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30, check=True)
+    out = subprocess.run(["node", "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
     return json.loads(out.stdout)
 
 
