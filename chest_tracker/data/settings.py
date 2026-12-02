@@ -67,6 +67,9 @@ DEFAULTS = {
     "map_default": [],
     "map_colour": "heat",
     "share_map": False,
+    "map_overlay": False,
+    "map_overlay_key": "F7",
+    "map_overlay_period": "all",
     "fortnite_posted": {},
 }
 

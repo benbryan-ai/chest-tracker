@@ -292,3 +292,61 @@ class ChestOverlay(QWidget):
         if not self._particles and self._flash == 0:
             self._timer.stop()
         self.update()
+
+
+class MapOverlay(QWidget):
+    """A see-through, click-through layer over the whole screen that shows chest dots on Fortnite's map."""
+
+    DOT = 6.0  # radius in pixels at 1200 px of screen height
+
+    # The same two Windows tricks the count badge uses: ignore the mouse, and stay out of screenshots
+    # (the tracker looks at the screen to find the map, so the dots must not be part of what it sees).
+    set_click_through = ChestOverlay.set_click_through
+    _hide_from_screen_capture = ChestOverlay._hide_from_screen_capture
+
+    def __init__(self):
+        super().__init__(None)
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.click_through = False
+        self.dots: list[tuple[float, float, str]] = []  # (x, y, colour) in this window's own pixels
+        self.radius = self.DOT
+        self.notice = ""
+
+    def showEvent(self, event) -> None:
+        QWidget.showEvent(self, event)
+        self._hide_from_screen_capture()
+
+    def set_dots(self, dots: list[tuple[float, float, str]], radius: float | None = None) -> None:
+        self.dots = dots
+        if radius is not None:
+            self.radius = radius
+        self.update()
+
+    def set_notice(self, text: str) -> None:
+        if text != self.notice:
+            self.notice = text
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        outline = QPen(QColor(0, 0, 0, 200), 1.5)
+        for x, y, colour in self.dots:
+            fill = QColor(colour)
+            fill.setAlpha(225)
+            painter.setPen(outline)
+            painter.setBrush(fill)
+            painter.drawEllipse(QRectF(x - self.radius, y - self.radius, self.radius * 2, self.radius * 2))
+        if self.notice:
+            painter.setPen(QColor(BONE))
+            painter.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
+            box = QRectF(0, self.height() - 64, self.width(), 30)
+            painter.drawText(box, Qt.AlignmentFlag.AlignHCenter, self.notice)
+        painter.end()

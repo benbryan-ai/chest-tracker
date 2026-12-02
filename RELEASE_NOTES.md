@@ -3,6 +3,14 @@
 Each release's text on GitHub, and the "What's new" box in the app, is the section below with that version's heading.
 Add a new `## vX.Y.Z` section at the top before tagging a release.
 
+## v3.0.0
+
+The big one, and the last planned for a while: the chest map overlay. This release includes everything in v2.2.0, v2.1.0 and the versions before it (their notes are below).
+
+- **Chest map overlay (experimental, off by default).** Open Fortnite's full map and press a key (**F7**, changeable in **Settings**) and the chests you've searched show as dots on it. It finds the island on screen by matching it to a bundled picture, so the dots follow you as you pan and work at any screen size, and hide if you zoom in too far. Dots follow the Map tab's **Colour by** setting. Turn it on with **Allow the chest map overlay** in **Settings**. Fortnite needs to be in Windowed Fullscreen for overlays to show.
+- Checked here against real map screenshots, but the on-top window itself only runs on Windows and hasn't been seen in a live game yet, so please report anything odd as an issue on GitHub.
+- Everything else is unchanged from v2.2.0.
+
 ## v2.2.0
 
 The group chest map, map colours, and a better console counter. If you're updating from an older version, the notes for v2.1.0 and the ones before it (below) also apply.

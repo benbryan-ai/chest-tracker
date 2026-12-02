@@ -31,6 +31,8 @@ if (Test-Path $scannerExe) {
     --add-data "$PSScriptRoot\assets\recap_play_again.png;assets" `
     --add-data "$PSScriptRoot\assets\recap_return.png;assets" `
     --add-data "$PSScriptRoot\assets\content.json;assets" `
+    --add-data "$PSScriptRoot\assets\map_reference.png;assets" `
+    --add-data "$PSScriptRoot\assets\map_tab.png;assets" `
     @scannerArgs `
     --exclude-module tkinter `
     --paths "$PSScriptRoot" `

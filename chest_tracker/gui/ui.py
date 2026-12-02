@@ -30,7 +30,7 @@ from chest_tracker.counting.detection import CANCELLED, PENDING, PromptMatcher
 from chest_tracker.stats.fortnite_stats import FortniteStatsError, fetch_stats
 from chest_tracker.counting.gamepad import is_pad_name, pad_label, shared_gamepad
 from chest_tracker.data.matches import MatchLog
-from chest_tracker.gui.overlay import MAX_OPACITY, MAX_SCALE, MIN_OPACITY, MIN_SCALE, ChestOverlay, clamp
+from chest_tracker.gui.overlay import MAX_OPACITY, MAX_SCALE, MIN_OPACITY, MIN_SCALE, ChestOverlay, MapOverlay, clamp
 from chest_tracker.group.protocol import MAX_NAME_LENGTH, format_treasure, name_problem, normalize_party, party_problem, is_webhook_url
 from chest_tracker.counting.recap import RecapDetector
 from chest_tracker.counting import backfill
@@ -45,6 +45,7 @@ from chest_tracker.data import treasures
 from chest_tracker.stats import boards
 from chest_tracker.stats import goals
 from chest_tracker.stats import heatmap
+from chest_tracker.stats import ingame
 from chest_tracker.stats import sharecard
 from chest_tracker.gui import sharecard_render
 from chest_tracker.group import protocol
@@ -1227,6 +1228,27 @@ class SetupPage(QWidget):
         layout.addWidget(label(
             "Use Set overlay position to see the badge while you adjust size and opacity.", "small", wrap=True,
         ))
+
+        layout.addSpacing(12)
+        layout.addWidget(label("Chest map overlay (experimental)", "subheading"))
+        layout.addWidget(label(
+            "Draws the chests you have searched as dots on Fortnite's full map. Open the map, then press the key below "
+            "to show or hide the dots. It finds the island by looking at the screen, so it follows you as you pan and "
+            "zoom out; zoomed in too far, it hides. Use Fortnite in Windowed Fullscreen so the dots can sit on top of it.",
+            "muted", wrap=True,
+        ))
+        self.map_overlay = QCheckBox("Allow the chest map overlay")
+        self.map_overlay.setChecked(settings["map_overlay"])
+        self.map_overlay.toggled.connect(window.set_map_overlay)
+        layout.addWidget(self.map_overlay)
+        map_key_row = QHBoxLayout()
+        map_key_row.addWidget(label("Show / hide key", "muted"))
+        self.map_overlay_capture = KeyCapture(keyboard_only=True, action_label="map overlay key")
+        self.map_overlay_capture.set_key(settings["map_overlay_key"])
+        self.map_overlay_capture.captured.connect(window.set_map_overlay_key)
+        map_key_row.addWidget(self.map_overlay_capture)
+        map_key_row.addStretch(1)
+        layout.addLayout(map_key_row)
 
         layout.addSpacing(12)
         layout.addWidget(label("Chime", "subheading"))
@@ -2955,6 +2977,7 @@ class TreasuresPage(QWidget):
 
 class MainWindow(QMainWindow):
     chest = Signal(int, str)
+    map_found = Signal(object)  # what the map locator saw, from its thread
     fortnite_lines = Signal(object)
     attempt = Signal(str)
     engine_state = Signal(str)
@@ -3002,6 +3025,14 @@ class MainWindow(QMainWindow):
         self.overlay.position_saved.connect(self._save_overlay_position)
         self._overlay_positioning = False
         self._overlay_screen = None
+        self.map_layer = MapOverlay()
+        self._map_locator = ingame.MapLocator()
+        self._map_on = False  # the person has turned the dots on with the key
+        self._map_edge = None
+        self._map_busy = False
+        self._map_found = None  # (matrix, factor, screen) of the last successful look
+        self._map_seen = 0.0
+        self._map_asked = 0.0
 
         self.setWindowTitle("Chest Tracker")
         self.setWindowIcon(icon)
@@ -3176,6 +3207,10 @@ class MainWindow(QMainWindow):
         self.overlay_timer = QTimer(self)
         self.overlay_timer.timeout.connect(self._sync_overlay)
         self.overlay_timer.start(200)
+        self.map_found.connect(self._on_map_found)
+        self.map_timer = QTimer(self)
+        self.map_timer.timeout.connect(self._sync_map)
+        self.map_timer.start(120)
         self._refresh()
         self._sync_overlay()
         self.update_timer = QTimer(self)
@@ -4158,6 +4193,105 @@ class MainWindow(QMainWindow):
         if not self.overlay.isVisible():
             self.overlay.show()
 
+    # ----- the chest map overlay -----
+
+    def set_map_overlay(self, on: bool) -> None:
+        self.settings.set(map_overlay=on)
+        if not on:
+            self._map_on = False
+            self._hide_map()
+
+    def set_map_overlay_key(self, name: str) -> None:
+        capture = self.setup.map_overlay_capture
+        try:
+            key_code(name)
+        except ValueError:
+            capture.set_key(self.settings["map_overlay_key"])
+            return
+        taken = {str(self.settings[k]).upper() for k in ("remove_key", "pause_key", "match_key")}
+        taken.update(part.strip().upper() for part in str(self.settings["interact_keys"]).split(","))
+        if name.upper() in taken:
+            capture.set_key(self.settings["map_overlay_key"])
+            QMessageBox.warning(self, "Keys must be different", "Choose a key that isn't already used for counting.")
+            return
+        self.settings.set(map_overlay_key=name)
+        self._map_edge = None
+
+    def _hide_map(self) -> None:
+        self._map_found = None
+        if self.map_layer.isVisible():
+            self.map_layer.set_click_through(False)
+            self.map_layer.hide()
+
+    def map_dots(self) -> list[tuple[int, int, str | None]]:
+        """The chest positions to draw: (x, y, colour). Coloured by chest type when the map page is set to that."""
+        found = heatmap.details(self.matches.history, self.settings["map_overlay_period"], datetime.now(),
+                                self.settings["season_start"])[:2500]
+        by_type = self.settings["map_colour"] == "type"
+        return [(x, y, heatmap.kind_colour(kind) if by_type else GOLD) for x, y, kind, _broken in found]
+
+    def _sync_map(self) -> None:
+        if not self.settings["map_overlay"]:
+            if self._map_on:
+                self._map_on = False
+            self._hide_map()
+            return
+        if self._map_edge is None:
+            try:
+                self._map_edge = KeyEdge(key_code(self.settings["map_overlay_key"]))
+            except ValueError:
+                self._map_edge = KeyEdge(0x76)  # F7
+        pressed = self._map_edge.pressed()
+        focused = fortnite_focused()
+        if pressed and focused:
+            self._map_on = not self._map_on
+        if not self._map_on or not focused:
+            self._hide_map()
+            return
+        now = time.monotonic()
+        if self._map_found is not None and now - self._map_seen > 2.5:
+            self._hide_map()  # the map has not been seen for a moment: it was closed or zoomed in
+        if self._map_busy or now - self._map_asked < 0.5:
+            return
+        self._map_busy = True
+        self._map_asked = now
+        bounds = foreground_window_bounds()
+        center = QPoint((bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2)
+        screen = QGuiApplication.screenAt(center) or self.screen() or QGuiApplication.primaryScreen()
+
+        def look() -> None:
+            result = None
+            try:
+                result = self._map_locator.locate(capture_focused_screen())
+            except Exception:  # a screen grab can fail while a game changes mode; try again next time
+                log.debug("Map overlay could not look at the screen", exc_info=True)
+            self.map_found.emit((result, screen))
+
+        threading.Thread(target=look, daemon=True).start()
+
+    @Slot(object)
+    def _on_map_found(self, outcome) -> None:
+        self._map_busy = False
+        result, screen = outcome
+        if result is None or not self._map_on or not self.settings["map_overlay"]:
+            if result is None and self._map_found is None:
+                self._hide_map()
+            return
+        matrix, factor = result
+        ratio = screen.devicePixelRatio() or 1.0
+        geometry = screen.geometry()
+        dots = []
+        for x, y, colour in self.map_dots():
+            sx, sy = ingame.to_screen((x, y), matrix, factor)
+            dots.append((sx / ratio, sy / ratio, colour))
+        self._map_found = (matrix, factor, screen)
+        self._map_seen = time.monotonic()
+        self.map_layer.setGeometry(geometry)
+        self.map_layer.set_dots(dots, MapOverlay.DOT * factor / ratio)
+        self.map_layer.set_click_through(True)
+        if not self.map_layer.isVisible():
+            self.map_layer.show()
+
     def _on_delivery(self, ok: bool, message: str) -> None:
         if ok != self.delivery_ok:
             if ok:
@@ -4257,7 +4391,9 @@ class MainWindow(QMainWindow):
         self.hour_timer.stop()
         self.refresh_timer.stop()
         self.overlay_timer.stop()
+        self.map_timer.stop()
         self.overlay.close()
+        self.map_layer.close()
         if self.engine:
             self.engine.stop()
             self.engine.join(2)
